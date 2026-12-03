@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.1] - 2026-12-03
+
+### Fixed
+
+-   The skill's `search` and `contact-form` recipes no longer say `nera add` copies a browser script to `theme/assets/js/`: since `@nera-static/plugin-search` 3.0.0 and `@nera-static/plugin-contact-form` 2.0.0 every build ships the script to `/_nera/` and the published template loads it from there.
+
 ## [1.31.0] - 2026-11-28
 
 ### Changed

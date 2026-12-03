@@ -7,9 +7,10 @@ JSON index, a small script searches it in the browser. No backend.
 
 1. `npx nera add search` installs the plugin, copies its default
    `config/search.yaml` (change the indexed `fields` there, or set
-   `group_by_lang: true` for one index per language), the search template
-   to `theme/views/vendor/plugin-search/` and its script to
-   `theme/assets/js/search.js`.
+   `group_by_lang: true` for one index per language) and the search template
+   to `theme/views/vendor/plugin-search/`. The browser script is not copied:
+   every build ships it to `/_nera/search.js`, and the template loads it
+   from there (plugin-search 3.0.0 and later).
 2. A page template for the search page, `theme/views/pages/search.pug`:
 
    ```pug
@@ -43,7 +44,7 @@ JSON index, a small script searches it in the browser. No backend.
 
 `package.json`, `config/search.yaml`, `pages/search.md`,
 `theme/views/pages/search.pug`, `theme/views/vendor/plugin-search/`,
-`theme/assets/js/search.js`, `.gitignore`.
+`.gitignore`.
 
 ## Read next
 

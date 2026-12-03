@@ -7,9 +7,10 @@ Do not hand-write a `<form>` or post to a third-party service.
 ## Steps
 
 1. `npx nera add contact-form` installs the plugin, copies its default
-   `config/contact-form.yaml`, the form to
-   `theme/views/vendor/plugin-contact-form/` and its script to
-   `theme/assets/js/contact-form.js`.
+   `config/contact-form.yaml` and the form to
+   `theme/views/vendor/plugin-contact-form/`. The browser script is not
+   copied: every build ships it to `/_nera/contact-form.js`, and the form
+   loads it from there (plugin-contact-form 2.0.0 and later).
 2. Edit the copied `config/contact-form.yaml`: put the real address in
    `recipient` (the copy has the placeholder `hello@example.com`).
    `recipient` and at least one field are required; without them the form
@@ -55,8 +56,7 @@ Do not hand-write a `<form>` or post to a third-party service.
 ## Files touched
 
 `package.json`, `config/contact-form.yaml`, `pages/contact.md`,
-`theme/views/pages/contact.pug`, `theme/views/vendor/plugin-contact-form/`,
-`theme/assets/js/contact-form.js`.
+`theme/views/pages/contact.pug`, `theme/views/vendor/plugin-contact-form/`.
 
 ## Read next
 
