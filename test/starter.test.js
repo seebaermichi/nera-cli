@@ -18,12 +18,20 @@ import { BUNDLED_STARTERS } from '../src/starters.js'
 const FIXTURE = path.resolve(import.meta.dirname, 'fixtures/starter-minimal')
 
 let workdir
+let sharedTmp
 
+// The temp folder is this file's own while a test runs: several tests list os.tmpdir()
+// before and after a call to prove packStarter leaves no `nera-starter-*` folder, and
+// other test files download starters into the shared one at the same time.
 beforeEach(async () => {
+    sharedTmp = process.env.TMPDIR
     workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'nera-starter-test-'))
+    process.env.TMPDIR = await fs.mkdtemp(path.join(workdir, 'tmp-'))
 })
 
 afterEach(async () => {
+    if (sharedTmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = sharedTmp
     await fs.rm(workdir, { recursive: true, force: true })
 })
 
