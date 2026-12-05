@@ -2,9 +2,10 @@
 // spawning the `nera` bin, such as @nera-static/mcp. It covers the catalogs,
 // site creation and the two validator passes; build, dev, serve and publish
 // stay `nera` child processes, because the engine and every plugin read
-// process.cwd() and log to stdout. The one piece of publish in the API is the
-// text of its deploy workflow (and the base_path rule that goes with it), so
-// another tool can commit the same `.github/workflows/deploy.yml`.
+// process.cwd() and log to stdout. The one piece of publish in the API is its
+// deploy workflow, text and path (and the base_path rule that goes with it),
+// so another tool can commit the same `.github/workflows/deploy.yml` and find
+// its runs.
 //
 // Nothing here writes to stdout or reads stdin, so a caller whose stdout is a
 // protocol channel (an MCP server over stdio) can import it as is. Heavy
@@ -28,6 +29,13 @@ export { hasErrors } from '@nera-static/validate'
  * a custom domain).
  */
 export { basePathOf } from './publish/pages.js'
+/**
+ * DEPLOY_WORKFLOW_PATH: where `nera publish` writes the deploy workflow,
+ * relative to the site's root, with `/` on every OS
+ * (`.github/workflows/deploy.yml`), the path the GitHub Actions API reports
+ * for the workflow's runs.
+ */
+export { WORKFLOW_PATH as DEPLOY_WORKFLOW_PATH } from './publish/status.js'
 
 const logToStderr = (line) => process.stderr.write(`${line}\n`)
 

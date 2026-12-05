@@ -416,9 +416,11 @@ if (hasErrors(results)) console.error(results)
     naming the available ones. `basePathOf(htmlUrl)` is the `base_path` a site
     served at that URL needs, as `nera publish` sets it for GitHub Pages:
     `/site` for `https://octo.github.io/site/`, `''` for a site at the root.
+    `DEPLOY_WORKFLOW_PATH` is that file's path relative to the site's root,
+    with `/` on every OS: the `path` the GitHub Actions API reports for its runs.
 
 Building, `nera dev`, `nera serve` and `nera publish` are not part of the API
-(except the workflow text above): run the `nera` bin for those. Only `@nera-static/nera` and
+(except the workflow text and path above): run the `nera` bin for those. Only `@nera-static/nera` and
 `@nera-static/nera/package.json` can be imported; the bin and the `skills/`
 folder are reached by path from `package.json`'s folder.
 

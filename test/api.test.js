@@ -37,6 +37,7 @@ describe('the @nera-static/nera entry point', () => {
         expect(Object.keys(api).sort()).toEqual([
             'BUNDLED_STARTERS',
             'CatalogError',
+            'DEPLOY_WORKFLOW_PATH',
             'addPlugin',
             'basePathOf',
             'check',
@@ -275,6 +276,14 @@ describe('renderDeployWorkflow', () => {
         expect(text).toBe(await renderWorkflow(netlify))
         expect(text).not.toBe(await api.renderDeployWorkflow())
         expect(stdout).not.toHaveBeenCalled()
+    })
+
+    it('is written to DEPLOY_WORKFLOW_PATH, a posix path on every OS', async () => {
+        expect(api.DEPLOY_WORKFLOW_PATH).toBe('.github/workflows/deploy.yml')
+        expect(api.DEPLOY_WORKFLOW_PATH.split('/').join(path.sep)).toBe(WORKFLOW_FILE)
+        await writeWorkflow(githubPages, hostLikeCtx, workdir)
+        const written = await fs.readFile(path.join(workdir, ...api.DEPLOY_WORKFLOW_PATH.split('/')), 'utf-8')
+        expect(written).toBe(await api.renderDeployWorkflow())
     })
 
     it('rejects an unknown target, naming the available ones', async () => {
