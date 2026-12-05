@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 -   The public API exports `DEPLOY_WORKFLOW_PATH`, the repository path of the deploy workflow `nera publish` writes (`.github/workflows/deploy.yml`, with `/` on every OS), so another tool such as `@nera-static/mcp` looks for the same file and its runs.
+-   The public API exports `validateProjectName`, the check `createSite` and `nera new` run on the project name before anything is written, so a caller such as Nera Pro's site service can refuse a name up front with the very error `createSite` would throw, instead of matching its message.
 
 ## [1.31.1] - 2026-12-03
 

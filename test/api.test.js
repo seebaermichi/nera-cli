@@ -47,6 +47,7 @@ describe('the @nera-static/nera entry point', () => {
             'listStarters',
             'renderDeployWorkflow',
             'validate',
+            'validateProjectName',
         ])
         expect(api.BUNDLED_STARTERS).toBe(bundledStarters)
     })
@@ -77,6 +78,32 @@ describe('the @nera-static/nera entry point', () => {
         )
         expect(urls.some((url) => url.endsWith('/src/index.js'))).toBe(true)
         expect(urls.filter((url) => /\/node_modules\/(vite|chokidar)\//.test(url))).toEqual([])
+    })
+})
+
+describe('validateProjectName', () => {
+    it('returns a valid project name unchanged', () => {
+        expect(api.validateProjectName('my-site_2.0')).toBe('my-site_2.0')
+    })
+
+    it.each(['', '   ', '../evil', '.hidden', '-flag', 'a b', 'a/b', 42])(
+        'refuses %j with the very error createSite rejects with, before anything is written',
+        async (name) => {
+            let refusal
+            try {
+                api.validateProjectName(name)
+            } catch (error) {
+                refusal = error
+            }
+            expect(refusal).toBeInstanceOf(Error)
+            await expect(api.createSite(name, { cwd: workdir, install: false, log: () => {} }))
+                .rejects.toThrow(new Error(refusal.message))
+            expect(await fs.readdir(workdir)).toEqual([])
+        },
+    )
+
+    it('refuses `.`, which createSite takes as "scaffold into cwd" rather than a name', () => {
+        expect(() => api.validateProjectName('.')).toThrow(/Invalid project name/)
     })
 })
 

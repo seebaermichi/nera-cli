@@ -393,7 +393,11 @@ if (hasErrors(results)) console.error(results)
     child and rejects with `signal.reason`: a new folder is removed, while for
     `.` nothing is removed and the error names what was already written. A
     failed install without an abort keeps the folder, where `npm install` can
-    be rerun.
+    be rerun. `validateProjectName(projectName)` is the check `createSite` runs
+    on `projectName` first, on its own: it returns a valid name unchanged
+    (letters, digits, dots, dashes and underscores, starting with a letter or
+    digit) and throws the error `createSite` would reject with otherwise; `.`
+    is not a project name and throws.
 -   `addPlugin(spec, { cwd, log, env, signal })` — what `nera add` does, for
     the site in `cwd`. `spec` is `<name>`, `plugin-<name>` or
     `@nera-static/plugin-<name>`; anything else, or a folder that is no thin

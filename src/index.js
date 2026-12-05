@@ -36,6 +36,16 @@ export { basePathOf } from './publish/pages.js'
  * for the workflow's runs.
  */
 export { WORKFLOW_PATH as DEPLOY_WORKFLOW_PATH } from './publish/status.js'
+/**
+ * validateProjectName(projectName): the check `createSite` and `nera new`
+ * run on the project name (the new folder and package name) before anything
+ * is written, on its own, so a caller can refuse a name up front without
+ * matching an error message. Returns the name unchanged when it is valid —
+ * letters, digits, dots, dashes and underscores, starting with a letter or
+ * digit — and throws an `Error` otherwise. `.`, which `createSite` takes as
+ * "scaffold into `cwd`", is not a project name and throws here.
+ */
+export { validateProjectName } from './scaffold.js'
 
 const logToStderr = (line) => process.stderr.write(`${line}\n`)
 
