@@ -18,6 +18,11 @@ export const shouldPrompt = ({ yes, starter, stdin = process.stdin, stdout = pro
 export const shouldAskBlog = ({ yes, starter, stdin = process.stdin, stdout = process.stdout }) =>
     interactive({ yes, stdin, stdout }) && starter === 'blog'
 
+// "Which look?" (runVariantPicker) may be asked on a terminal without --yes
+// and --variant; whether it is depends on the fetched starter having variants.
+export const shouldAskVariant = ({ yes, variant, stdin = process.stdin, stdout = process.stdout }) =>
+    interactive({ yes, stdin, stdout }) && variant === undefined
+
 export const EMPTY_CHOICE = 'Empty — the base template, no starter'
 const TEMPLATE_NAME = 'My Nera Site'
 const TEMPLATE_LANG = 'en'
@@ -63,6 +68,9 @@ function choose(say, choices, answer, fallback, named) {
 async function withSession({ input, output, cancelled }, body) {
     const rl = readline.createInterface({ input, output, terminal: Boolean(output.isTTY) })
     let interrupted = false
+    // An input an earlier session read to its end gives no more lines: every
+    // question takes its default instead of waiting.
+    rl.ended = Boolean(input.readableEnded)
     rl.once('close', () => {
         rl.ended = true
     })
@@ -166,6 +174,33 @@ export async function runBlogPicker({ input = process.stdin, output = process.st
         )
         check()
         return picked.name
+    })
+}
+
+// "Which look?" for a starter with variants (createSite's `chooseVariant`):
+// `variants` as the manifest declares them, `fallback` the id of its default,
+// listed first and taken on Enter and at the end of input. Picks by number
+// or id; returns the picked id.
+export async function runVariantPicker({
+    input = process.stdin,
+    output = process.stdout,
+    variants,
+    default: fallback,
+}) {
+    const choices = [
+        ...variants.filter((v) => v.id === fallback),
+        ...variants.filter((v) => v.id !== fallback),
+    ]
+    return withSession({ input, output, cancelled: 'nothing was created.' }, async ({ ask, check, say }) => {
+        say('Which look?')
+        choices.forEach((v, i) =>
+            say(`  ${i + 1}) ${v.label}${v.description ? ` — ${v.description}` : ''} (${v.id})`),
+        )
+        const picked = await ask(`Choose 1–${choices.length} [1]: `, (answer) =>
+            choose(say, choices, answer, choices[0], (v) => v.id === answer),
+        )
+        check()
+        return picked.id
     })
 }
 

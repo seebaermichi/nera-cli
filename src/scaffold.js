@@ -14,7 +14,7 @@ import {
     readStarterManifest,
     starterSetsTheme,
     validateStarterSpec,
-    validateVariantId,
+    validateVariantOption,
 } from './starter.js'
 
 // Directory-safe and npm-safe: no separators, no traversal, no leading dot or
@@ -418,12 +418,7 @@ export async function createSite(projectName, options = {}) {
             'A starter brings its own theme; use --starter or --theme, not both.',
         )
     }
-    if (variant !== undefined) {
-        if (starter === undefined) {
-            throw new Error('--variant needs --starter: a variant is one look of a starter kit.')
-        }
-        validateVariantId(variant)
-    }
+    validateVariantOption(starter, variant)
     if (name !== undefined) validateSiteName(name)
     if (lang !== undefined) validateLang(lang)
     signal?.throwIfAborted()

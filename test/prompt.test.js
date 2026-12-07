@@ -1,6 +1,17 @@
 import { describe, it, expect, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
-import { runPicker, runBlogPicker, runTargetPicker, recommendTarget, shouldPrompt, shouldAskBlog, EMPTY_CHOICE, BUSINESS_TARGET } from '../src/prompt.js'
+import {
+    runPicker,
+    runBlogPicker,
+    runVariantPicker,
+    runTargetPicker,
+    recommendTarget,
+    shouldPrompt,
+    shouldAskBlog,
+    shouldAskVariant,
+    EMPTY_CHOICE,
+    BUSINESS_TARGET,
+} from '../src/prompt.js'
 import { runNew } from '../src/commands/new.js'
 import { validateSiteName, validateLang } from '../src/scaffold.js'
 
@@ -134,6 +145,68 @@ describe('runBlogPicker', () => {
     })
 })
 
+// The default (werkbank) is not first in the manifest; plain has no description.
+const VARIANTS = [
+    { id: 'crust', label: 'Crust', description: 'Shops and studios' },
+    { id: 'werkbank', label: 'Werkbank', description: 'Trades' },
+    { id: 'plain', label: 'Plain' },
+]
+
+// runVariantPicker over `streams` (fake ones answering `answers` by default).
+const variantPicker = (answers, { tty = false, streams = fakeStreams(answers) } = {}) => {
+    if (tty) streams.output.isTTY = true
+    return {
+        streams,
+        run: () =>
+            runVariantPicker({
+                input: streams.input,
+                output: streams.output,
+                label: 'Business',
+                variants: VARIANTS,
+                default: 'werkbank',
+            }),
+    }
+}
+
+describe('runVariantPicker', () => {
+    it('lists the default first, then the rest in manifest order, and takes it on Enter', async () => {
+        const { run, streams } = variantPicker([''])
+        expect(await run()).toBe('werkbank')
+        expect(streams.text().split('\n').slice(0, 5)).toEqual([
+            'Which look?',
+            '  1) Werkbank — Trades (werkbank)',
+            '  2) Crust — Shops and studios (crust)',
+            '  3) Plain (plain)',
+            'Choose 1–3 [1]: ',
+        ])
+    })
+
+    it('picks by number or by id, and asks again on a bad answer', async () => {
+        expect(await variantPicker(['2']).run()).toBe('crust')
+        expect(await variantPicker(['plain']).run()).toBe('plain')
+        const { run, streams } = variantPicker(['4', 'Crust', 'crust'])
+        expect(await run()).toBe('crust')
+        expect(streams.text().match(/Please enter a number from 1 to 3\./g)).toHaveLength(2)
+    })
+
+    it('takes the default when the input ends', async () => {
+        expect(await variantPicker([]).run()).toBe('werkbank')
+    })
+
+    it('takes the default when an earlier question already ended the input', async () => {
+        // The full picker reads to the end of input before the download; the
+        // look is asked on the same stdin afterwards and must not wait.
+        const streams = fakeStreams([])
+        expect(await runBlogPicker({ input: streams.input, output: streams.output })).toBe('blog')
+        expect(await variantPicker([], { streams }).run()).toBe('werkbank')
+    })
+
+    it('Ctrl-C on a terminal cancels: nothing was created', async () => {
+        const { run } = variantPicker(['\u0003'], { tty: true })
+        await expect(run()).rejects.toThrow('Cancelled — nothing was created.')
+    })
+})
+
 const TARGETS = [{ id: 'github-pages', label: 'GitHub Pages' }, { id: 'netlify', label: 'Netlify' }]
 
 // runTargetPicker over fake streams answering `answers`.
@@ -238,14 +311,28 @@ describe('shouldAskBlog', () => {
     })
 })
 
+describe('shouldAskVariant', () => {
+    const tty = { isTTY: true }
+    it('only on a terminal, without --yes and --variant', () => {
+        expect(shouldAskVariant({ stdin: tty, stdout: tty })).toBe(true)
+        expect(shouldAskVariant({ stdin: {}, stdout: tty })).toBe(false)
+        expect(shouldAskVariant({ stdin: tty, stdout: {} })).toBe(false)
+        expect(shouldAskVariant({ yes: true, stdin: tty, stdout: tty })).toBe(false)
+        expect(shouldAskVariant({ variant: 'werkbank', stdin: tty, stdout: tty })).toBe(false)
+    })
+})
+
 describe('runNew', () => {
     const tty = { isTTY: true }
     const notTty = { isTTY: false }
+    // What runNew hands scaffoldProject for "Which look?" on a terminal.
+    const chooseVariant = expect.any(Function)
     const deps = (stdin, stdout, answers = {}) => ({
         stdin,
         stdout,
         prompt: vi.fn(async () => answers),
         blogPrompt: vi.fn(async () => 'stack'),
+        variantPrompt: vi.fn(async () => 'werkbank'),
         scaffold: vi.fn(async () => '/x'),
         npmVersion: vi.fn(() => '10.9.0'),
     })
@@ -268,7 +355,7 @@ describe('runNew', () => {
         const d = deps(tty, tty)
         await runNew(['site', '--starter', 'blank'], d)
         expect(d.prompt).not.toHaveBeenCalled()
-        expect(d.scaffold).toHaveBeenCalledWith('site', { starter: 'blank', install: true })
+        expect(d.scaffold).toHaveBeenCalledWith('site', { starter: 'blank', install: true, chooseVariant })
     })
 
     it('on a TTY, asks and passes the answers to scaffoldProject', async () => {
@@ -284,6 +371,7 @@ describe('runNew', () => {
             starter: 'blank',
             name: 'Brot & Zeit',
             install: true,
+            chooseVariant,
         })
     })
 
@@ -326,7 +414,7 @@ describe('runNew', () => {
         await runNew(['site', '--starter', 'blog'], d)
         expect(d.prompt).not.toHaveBeenCalled()
         expect(d.blogPrompt).toHaveBeenCalledWith({ input: tty, output: tty })
-        expect(d.scaffold).toHaveBeenCalledWith('site', { starter: 'stack', install: true })
+        expect(d.scaffold).toHaveBeenCalledWith('site', { starter: 'stack', install: true, chooseVariant })
     })
 
     it('--starter blog asks nothing without a TTY, with --yes or with --theme', async () => {
@@ -349,7 +437,7 @@ describe('runNew', () => {
             const d = deps(tty, tty)
             await runNew(['site', '--starter', starter], d)
             expect(d.blogPrompt).not.toHaveBeenCalled()
-            expect(d.scaffold).toHaveBeenCalledWith('site', { starter, install: true })
+            expect(d.scaffold).toHaveBeenCalledWith('site', { starter, install: true, chooseVariant })
         }
     })
 
@@ -361,6 +449,58 @@ describe('runNew', () => {
         for (const d of [bad, oldNpm]) {
             expect(d.blogPrompt).not.toHaveBeenCalled()
             expect(d.scaffold).not.toHaveBeenCalled()
+        }
+    })
+
+    it('on a TTY, hands scaffoldProject a chooseVariant that asks "Which look?" on the same streams', async () => {
+        const d = deps(tty, tty)
+        await runNew(['shop', '--starter', 'business'], d)
+        const { chooseVariant: ask } = d.scaffold.mock.calls[0][1]
+        const choice = { label: 'Business', variants: VARIANTS, default: 'werkbank' }
+        expect(await ask(choice)).toBe('werkbank')
+        expect(d.variantPrompt).toHaveBeenCalledWith({ input: tty, output: tty, ...choice })
+    })
+
+    it('passes chooseVariant after the full picker or the blog picker chose a starter', async () => {
+        const full = deps(tty, tty, { starter: 'business' })
+        await runNew(['shop'], full)
+        expect(full.scaffold).toHaveBeenCalledWith('shop', { starter: 'business', install: true, chooseVariant })
+
+        const blog = deps(tty, tty)
+        await runNew(['shop', '--starter', 'blog'], blog)
+        expect(blog.scaffold.mock.calls[0][1].chooseVariant).toEqual(chooseVariant)
+    })
+
+    it('never passes chooseVariant with --yes, --variant, --theme, without a TTY or without a starter', async () => {
+        const cases = [
+            [tty, ['shop', '--starter', 'business', '--yes'], { starter: 'business', install: true }],
+            [tty, ['shop', '--starter', 'business', '--variant', 'tresen'], { starter: 'business', variant: 'tresen', install: true }],
+            [tty, ['shop', '--starter', 'business', '--theme', 'business'], { starter: 'business', theme: 'business', install: true }],
+            [notTty, ['shop', '--starter', 'business'], { starter: 'business', install: true }],
+            [tty, ['shop'], { install: true }],
+        ]
+        for (const [stream, args, passed] of cases) {
+            const d = deps(stream, stream)
+            await runNew(args, d)
+            expect(d.scaffold).toHaveBeenCalledWith('shop', passed)
+        }
+    })
+
+    it('refuses --variant without --starter and a malformed id before asking anything, on every path', async () => {
+        const cases = [
+            [tty, ['shop', '--variant', 'werkbank'], /--variant needs --starter/],
+            [notTty, ['shop', '--variant', 'werkbank'], /--variant needs --starter/],
+            [tty, ['shop', '--theme', 'example', '--variant', 'werkbank'], /--variant needs --starter/],
+            [tty, ['shop', '--starter', 'business', '--variant', 'Bad_Id'], /Invalid variant "Bad_Id"/],
+            [tty, ['shop', '--starter', 'blog', '--variant', 'Bad_Id'], /Invalid variant "Bad_Id"/],
+            [notTty, ['shop', '--starter', 'business', '--variant='], /Invalid variant ""/],
+        ]
+        for (const [stream, args, message] of cases) {
+            const d = deps(stream, stream)
+            await expect(runNew(args, d)).rejects.toThrow(message)
+            for (const fn of [d.prompt, d.blogPrompt, d.variantPrompt, d.scaffold, d.npmVersion]) {
+                expect(fn).not.toHaveBeenCalled()
+            }
         }
     })
 })

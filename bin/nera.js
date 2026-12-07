@@ -16,9 +16,10 @@ const json = rest.includes('--json')
 // looks a flag up on its command's usage line.
 const NEW_HELP =
     'scaffold a new Nera site (--starter <name|package|github-url|./path> to start from a starter kit, ' +
+    '--variant <id> to pick the look of a starter with variants (default: its default look), ' +
     '--theme <name> to start from a theme, --name "<site name>", --lang <code>, --yes to never ask, ' +
     '--no-install to skip npm install; asks what you are building, or with --starter blog which blog, ' +
-    'only on a terminal)'
+    'and "Which look?" for a starter with variants, only on a terminal)'
 const ADD_HELP =
     'add an official plugin: npm install it, copy its default config/<name>.yaml when the site has none, ' +
     'publish its templates (e.g. nera add sitemap; --json for machine-readable output)'

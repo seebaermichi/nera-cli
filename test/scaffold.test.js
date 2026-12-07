@@ -601,8 +601,22 @@ describe('parseNewArgs', () => {
         })
     })
 
+    it('reads --variant in both forms without taking it for the project name', () => {
+        expect(parseNewArgs(['--starter', 'business', '--variant', 'werkbank', 'shop'])).toEqual({
+            projectName: 'shop',
+            starter: 'business',
+            variant: 'werkbank',
+            yes: false,
+            install: true,
+        })
+        expect(parseNewArgs(['shop', '--variant=tresen']).variant).toBe('tresen')
+        // A trailing flag without a value gives '', which validateVariantId refuses.
+        expect(parseNewArgs(['shop', '--variant']).variant).toBe('')
+    })
+
     it('leaves the new options undefined when not given', () => {
         const parsed = parseNewArgs(['site'])
+        expect(parsed.variant).toBeUndefined()
         expect(parsed.starter).toBeUndefined()
         expect(parsed.name).toBeUndefined()
         expect(parsed.lang).toBeUndefined()

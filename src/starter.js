@@ -196,6 +196,17 @@ export function validateVariantId(id) {
     )
 }
 
+// `--variant` as far as it can be checked before the starter is fetched: it
+// needs a starter, and its id must be well-formed. Whether the starter
+// declares it is known only after the fetch (pickVariant).
+export function validateVariantOption(starter, variant) {
+    if (variant === undefined) return
+    if (starter === undefined) {
+        throw new Error('--variant needs --starter: a variant is one look of a starter kit.')
+    }
+    validateVariantId(variant)
+}
+
 // What is wrong with `nera.starter.variants`/`default`, or null. A starter
 // without either is fine (it has no variants).
 function variantsProblem(starter, dependencies) {
