@@ -34,6 +34,9 @@ Eleventy, Hugo, Astro or Jekyll; do not apply their conventions.
    `--name "<site name>"` and `--lang <code>` set `name` and `lang` in
    `config/app.yaml`. With `--yes`, or without a terminal, it never asks:
    `npx @nera-static/nera new my-site --starter blog --name "My Blog" --lang en --yes`.
+   A starter with variants (looks) takes `--variant <id>` (only with
+   `--starter`); without it, with `--yes` or without a terminal, it gets
+   its default look.
    `--theme <name>` starts from a theme instead (not together with
    `--starter`, which brings its own); `--no-install` skips `npm install`.
 2. **Content.** One Markdown file per page in `pages/`, each with YAML

@@ -27,7 +27,7 @@ package is named after the folder (`My Bakery` → `my-bakery`).
 
 | Command | What it does |
 |---|---|
-| `nera new <name>` | Scaffold a new thin Nera site (one dependency: `@nera-static/nera`). Add `--starter <spec>` to start from a starter kit or `--theme <name>` to start from a theme (not both), `--name "<site name>"` and `--lang <code>` to set `name:` and `lang:` in `config/app.yaml` (a new language gets a copy of the current language's `translations:` entry to translate), `--no-install` to skip `npm install`. On a terminal, without `--starter` or `--yes`, it asks what you are building, the site name and the language (`--starter blog` asks only which blog); without a terminal it never asks. `nera new .` scaffolds into the current, empty folder (dotfiles, `AGENTS.md` and `CLAUDE.md` allowed). Every new site also gets the `nera` skill for AI assistants. |
+| `nera new <name>` | Scaffold a new thin Nera site (one dependency: `@nera-static/nera`). Add `--starter <spec>` to start from a starter kit or `--theme <name>` to start from a theme (not both), `--variant <id>` to pick the look of a starter with variants (only with `--starter`; without it such a starter gives its default look), `--name "<site name>"` and `--lang <code>` to set `name:` and `lang:` in `config/app.yaml` (a new language gets a copy of the current language's `translations:` entry to translate), `--no-install` to skip `npm install`. On a terminal, without `--starter` or `--yes`, it asks what you are building, the site name and the language (`--starter blog` asks only which blog); without `--yes` it also asks "Which look?" when the starter has variants and no `--variant` is given. Without a terminal it never asks. `nera new .` scaffolds into the current, empty folder (dotfiles, `AGENTS.md` and `CLAUDE.md` allowed). Every new site also gets the `nera` skill for AI assistants. |
 | `nera add <plugin>` | Add an official plugin to the site: `npm install @nera-static/plugin-<name>`, copy the plugin's default `config/<name>.yaml` when the site has none (an existing file is kept as it is), and run the plugin's `publish-template.js` binary when it ships one, which copies its templates into `theme/views/vendor/plugin-<name>/` (skipped when that folder exists; `npx nera-<name> --force` overwrites it). The plugin is `<name>` or `@nera-static/plugin-<name>` (e.g. `nera add sitemap`); another scope, a version, a path or `plugin-utils` is refused before npm runs, and so is a folder that is no thin Nera site. Templates still have to be included by hand. `--json` prints one JSON object (see [Machine-readable output](#machine-readable-output)). |
 | `nera build` | Render `pages/` → `public/`. With `--check`, then run `nera check` on the result — one command for CI. `--json` prints the result as one JSON object (see [Machine-readable output](#machine-readable-output)). |
 | `nera dev` | Build, serve `public/`, and rebuild on change; an open browser tab reloads after each successful rebuild. Watches `pages/`, `config/`, `theme/`, a local theme (`theme: ./themes/<name>`) and the data folder of `@nera-static/plugin-page-data` (`data/`, or `folders.data` in `config/app.yaml`). |
@@ -197,6 +197,63 @@ another. With `--yes`, or without a terminal, `--starter blog` is the plain
 `@nera-static/starter-blog`, as before, so a script or agent that runs
 `--starter blog --yes` gets the same site. `--starter stack`, `ansitz` or
 `umwege` picks the blog directly and asks nothing.
+
+### Starters with variants
+
+One starter package may carry several looks, its **variants**. Pick one with
+`--variant <id>`:
+
+```bash
+npx @nera-static/nera new my-site --starter ./my-starter --variant b --yes
+```
+
+Without `--variant`, on a terminal and without `--yes`, `nera new` asks after
+the starter is downloaded (and after the site name and language, when it asked
+those):
+
+```text
+Which look?
+  1) Alpha — The first look (a)
+  2) Beta — The second look (b)
+Choose 1–2 [1]:
+```
+
+The starter's default look is listed first; Enter, or the end of input, takes
+it, a number or an id picks another, and Ctrl-C cancels with nothing created.
+With `--yes`, or without a terminal, nothing is asked and the default look is
+used. `--variant` without `--starter` fails before anything is asked; an id
+the starter does not declare fails naming the ones it does, and `--variant`
+for a starter without variants fails too, both before anything is written.
+
+A starter author declares the variants in `nera.starter`, with the files every
+look shares at the package root and each look's own files in
+`variants/<id>/` (add `variants` to `files`):
+
+```json
+{
+    "nera": {
+        "starter": {
+            "label": "Variants",
+            "description": "Two looks",
+            "default": "a",
+            "variants": [
+                { "id": "a", "label": "Alpha", "description": "The first look", "dependencies": ["@acme/theme-alpha"] },
+                { "id": "b", "label": "Beta", "description": "The second look", "dependencies": ["@acme/theme-beta"] }
+            ]
+        }
+    },
+    "dependencies": { "@acme/theme-alpha": "^1.0.0", "@acme/theme-beta": "^2.0.0" }
+}
+```
+
+An id is lowercase letters, digits and dashes; `default` names the variant
+taken without a choice. `nera new` copies the shared entries first, then the
+chosen variant's `variants/<id>/` entries over them, file by file (a variant's
+`config/app.yaml` replaces the shared one whole). A variant's `dependencies`
+name packages from the top-level `dependencies`, which keep the ranges: the
+site gets the shared ones (named by no variant) plus the chosen variant's, so
+another look's theme stays out. The First steps come from
+`variants/<id>/README.md` when it has the section, else from the root README.
 
 The official starters: `blank` (`@nera-static/starter-blank`, one accessible
 layout, no theme), `blog` (`@nera-static/starter-blog`, a plain blog on
@@ -377,9 +434,14 @@ if (hasErrors(results)) console.error(results)
     back to `BUNDLED_STARTERS` (the official starters, exported too) when the
     registry cannot be reached; themes and plugins throw a `CatalogError`.
     `listStarters()` is the starter list `nera new`'s picker shows.
--   `createSite(projectName, { cwd, starter, theme, name, lang, install, log, env, signal })`
+-   `createSite(projectName, { cwd, starter, variant, chooseVariant, theme, name, lang, install, log, env, signal })`
     — what `nera new` does, without a prompt. `projectName` is the new folder
-    under `cwd`, or `.` for `cwd` itself. Returns `{ dir, firstSteps }`, the
+    under `cwd`, or `.` for `cwd` itself. `variant` picks a look of a starter
+    with variants by id (it needs `starter`; without it such a starter gives
+    its default). `chooseVariant({ label, variants, default })` is for
+    interactive callers and never needed: called only when the starter has
+    variants and no `variant` is given, it returns the chosen id, and an
+    error it throws aborts before anything is written. Returns `{ dir, firstSteps }`, the
     latter the starter's `## First steps` section or `null`. Every progress line
     goes to `log` (default: stderr) and `npm install`'s output to stderr, so
     nothing is written to stdout and nothing is read from stdin — safe for an

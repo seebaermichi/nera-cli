@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.33.0] - 2026-12-07
+
+### Added
+
+-   Starter variants: one starter package may carry several looks. It declares them in `nera.starter.variants` (`id`, `label`, optional `description`, `dependencies` naming packages from its top-level `dependencies`) with a `default`, keeps the shared files at its root and each look's own files in `variants/<id>/`. `nera new` copies the shared files, then the chosen variant's over them, adds the shared dependencies plus the chosen variant's, prints the variant's `## First steps` (else the starter's), and leaves out the scaffold's starter views when the variant's `config/app.yaml` sets a theme. An invalid declaration is refused before anything is written. A starter without `variants` works as before.
+-   `nera new --variant <id>` picks a look of a starter with variants. It needs `--starter`; an id the starter does not declare fails naming the ones it does, and `--variant` for a starter without variants fails, both before anything is written.
+-   `nera new` asks "Which look?" on a terminal, without `--yes` and `--variant`, when the downloaded starter has variants: the default is listed first and taken on Enter, Ctrl-C creates nothing. With `--yes`, or without a terminal, the default look is used and nothing is asked. In the full picker the question comes after the site name and language.
+-   `createSite()` takes `variant` and, for interactive callers, `chooseVariant({ label, variants, default })`, called only when the starter has variants and no `variant` is given.
+-   The scaffold's `AGENTS.md` (also on `nera update`) and the `nera` skill name `--variant`.
+
 ## [1.32.0] - 2026-12-05
 
 ### Added
