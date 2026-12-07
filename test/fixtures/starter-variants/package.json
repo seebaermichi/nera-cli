@@ -1,0 +1,35 @@
+{
+    "name": "nera-starter-variants",
+    "version": "1.0.0",
+    "description": "Test fixture: a Nera starter kit with two variants",
+    "keywords": ["nera-starter"],
+    "files": ["pages", "config", "variants", "README.md"],
+    "nera": {
+        "starter": {
+            "label": "Variants",
+            "description": "One shared page and two looks for the nera-cli tests.",
+            "default": "a",
+            "variants": [
+                {
+                    "id": "a",
+                    "label": "Alpha",
+                    "description": "The first look",
+                    "dependencies": ["@nera-static/theme-alpha"]
+                },
+                {
+                    "id": "b",
+                    "label": "Beta",
+                    "description": "The second look",
+                    "dependencies": ["@nera-static/theme-beta", "@nera-static/plugin-beta"]
+                }
+            ]
+        }
+    },
+    "dependencies": {
+        "@nera-static/nera": "^0.0.1",
+        "@nera-static/plugin-beta": "^3.0.0",
+        "@nera-static/plugin-navigation": "^1.0.0",
+        "@nera-static/theme-alpha": "^1.0.0",
+        "@nera-static/theme-beta": "^2.0.0"
+    }
+}

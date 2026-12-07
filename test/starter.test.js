@@ -12,10 +12,14 @@ import {
     applyStarter,
     listStarters,
     firstStepsSection,
+    validateVariantId,
+    pickVariant,
+    starterSetsTheme,
 } from '../src/starter.js'
 import { BUNDLED_STARTERS } from '../src/starters.js'
 
 const FIXTURE = path.resolve(import.meta.dirname, 'fixtures/starter-minimal')
+const VARIANTS = path.resolve(import.meta.dirname, 'fixtures/starter-variants')
 
 let workdir
 let sharedTmp
@@ -360,6 +364,317 @@ describe('readStarterManifest', () => {
     it('refuses a folder without package.json', async () => {
         await expect(readStarterManifest(workdir, './x')).rejects.toThrow(
             /"\.\/x" is not a Nera starter: it has no readable package\.json/,
+        )
+    })
+})
+
+// A manifest with variants, for the rules readStarterManifest enforces.
+const variantsManifest = (starter, dependencies = { '@nera-static/theme-a': '^1.0.0' }) => ({
+    name: 'x',
+    nera: {
+        starter: {
+            label: 'X',
+            default: 'a',
+            variants: [{ id: 'a', label: 'A', dependencies: ['@nera-static/theme-a'] }],
+            ...starter,
+        },
+    },
+    dependencies,
+})
+
+describe('readStarterManifest with variants', () => {
+    const refuses = async (manifest, message) => {
+        await fs.writeFile(path.join(workdir, 'package.json'), JSON.stringify(manifest))
+        await expect(readStarterManifest(workdir, './x')).rejects.toThrow(
+            `"./x" is not a valid Nera starter: ${message}.`,
+        )
+    }
+
+    it('accepts the fixture and a variant without dependencies or description', async () => {
+        expect((await readStarterManifest(VARIANTS)).nera.starter.default).toBe('a')
+        await fs.writeFile(
+            path.join(workdir, 'package.json'),
+            JSON.stringify(variantsManifest({ variants: [{ id: 'a', label: 'A' }] })),
+        )
+        expect((await readStarterManifest(workdir)).nera.starter.variants).toHaveLength(1)
+    })
+
+    it('refuses variants that are no non-empty list', async () => {
+        await refuses(variantsManifest({ variants: [] }), '`nera.starter.variants` must be a non-empty list')
+        await refuses(variantsManifest({ variants: { a: {} } }), '`nera.starter.variants` must be a non-empty list')
+    })
+
+    it('refuses a variant that is no mapping or has a malformed id', async () => {
+        await refuses(variantsManifest({ variants: ['a'] }), '`nera.starter.variants[0]` must be a mapping')
+        for (const id of ['A', '-a', 'a b', 'a_b', '', 3, undefined]) {
+            await refuses(
+                variantsManifest({ variants: [{ id, label: 'A' }] }),
+                '`nera.starter.variants[0]`.id must be lowercase letters, digits and dashes',
+            )
+        }
+    })
+
+    it('refuses a duplicate id, a missing label and a description that is no text', async () => {
+        await refuses(
+            variantsManifest({ variants: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }),
+            'the variant id "a" is declared twice',
+        )
+        await refuses(variantsManifest({ variants: [{ id: 'a', label: ' ' }] }), 'the variant "a" needs a label')
+        await refuses(
+            variantsManifest({ variants: [{ id: 'a', label: 'A', description: 3 }] }),
+            'the description of the variant "a" must be text',
+        )
+    })
+
+    it('refuses variant dependencies that are no list of names or missing from dependencies', async () => {
+        await refuses(
+            variantsManifest({ variants: [{ id: 'a', label: 'A', dependencies: { x: '^1' } }] }),
+            'the dependencies of the variant "a" must be a list of package names',
+        )
+        await refuses(
+            variantsManifest({ variants: [{ id: 'a', label: 'A', dependencies: ['@nera-static/theme-b'] }] }),
+            'the variant "a" names "@nera-static/theme-b", which is not in the package\'s `dependencies`',
+        )
+    })
+
+    it('refuses a missing default, a default naming no variant, and a default without variants', async () => {
+        await refuses(
+            variantsManifest({ default: undefined }),
+            '`nera.starter.default` must name the variant taken without a choice',
+        )
+        await refuses(
+            variantsManifest({ default: 'b' }),
+            '`nera.starter.default` names "b", which is no declared variant',
+        )
+        await refuses(
+            { name: 'x', nera: { starter: { label: 'X', default: 'a' } } },
+            '`nera.starter.default` names a variant, but there is no `nera.starter.variants`',
+        )
+    })
+})
+
+describe('validateVariantId', () => {
+    it('accepts lowercase letters, digits and dashes', () => {
+        for (const id of ['a', 'werkbank', 'look-2', '0']) expect(validateVariantId(id)).toBe(id)
+    })
+
+    it('refuses anything else', () => {
+        for (const id of ['', 'Crust', '-a', 'a_b', 'a/b', '../a', undefined]) {
+            expect(() => validateVariantId(id)).toThrow(
+                /^Invalid variant .*lowercase letters, digits and dashes/,
+            )
+        }
+    })
+})
+
+describe('pickVariant', () => {
+    let pkg
+    let minimal
+    beforeEach(async () => {
+        pkg = await readStarterManifest(VARIANTS)
+        minimal = await readStarterManifest(FIXTURE)
+    })
+
+    it('takes the variant asked for, without asking', async () => {
+        const chooseVariant = vi.fn()
+        expect(await pickVariant(pkg, { variant: 'b', chooseVariant })).toBe('b')
+        expect(chooseVariant).not.toHaveBeenCalled()
+    })
+
+    it('refuses an unknown id, listing the ids', async () => {
+        await expect(pickVariant(pkg, { variant: 'c' })).rejects.toThrow(
+            'The starter "Variants" has no variant "c". Choose one of: a, b.',
+        )
+    })
+
+    it('refuses a malformed id', async () => {
+        await expect(pickVariant(pkg, { variant: '../b' })).rejects.toThrow(/^Invalid variant "\.\.\/b"/)
+    })
+
+    it('asks chooseVariant when no variant is given, with label, variants and default', async () => {
+        const chooseVariant = vi.fn(async () => 'b')
+        expect(await pickVariant(pkg, { chooseVariant })).toBe('b')
+        expect(chooseVariant).toHaveBeenCalledWith({
+            label: 'Variants',
+            variants: pkg.nera.starter.variants,
+            default: 'a',
+        })
+    })
+
+    it('refuses an id chooseVariant returns that the starter does not declare', async () => {
+        await expect(pickVariant(pkg, { chooseVariant: () => 'c' })).rejects.toThrow(
+            'has no variant "c"',
+        )
+    })
+
+    it('takes the default without variant and chooseVariant', async () => {
+        expect(await pickVariant(pkg)).toBe('a')
+        expect(await pickVariant(pkg, { variant: null })).toBe('a')
+    })
+
+    it('returns null for a starter without variants and never asks', async () => {
+        const chooseVariant = vi.fn()
+        expect(await pickVariant(minimal, { chooseVariant })).toBeNull()
+        expect(chooseVariant).not.toHaveBeenCalled()
+    })
+
+    it('refuses a variant for a starter without variants', async () => {
+        await expect(pickVariant(minimal, { variant: 'a' })).rejects.toThrow(
+            'This starter has no variants; leave out --variant.',
+        )
+    })
+})
+
+describe('starterSetsTheme', () => {
+    it('reads the root config/app.yaml without a variant', async () => {
+        expect(await starterSetsTheme(FIXTURE)).toBe(false)
+        expect(await starterSetsTheme(VARIANTS)).toBe(false)
+    })
+
+    it('reads the variant config/app.yaml first', async () => {
+        expect(await starterSetsTheme(VARIANTS, 'a')).toBe(false)
+        expect(await starterSetsTheme(VARIANTS, 'b')).toBe(true)
+    })
+
+    it('falls back to the root config/app.yaml when the variant has none', async () => {
+        const dir = path.join(workdir, 'starter')
+        await fs.mkdir(path.join(dir, 'config'), { recursive: true })
+        await fs.mkdir(path.join(dir, 'variants', 'a', 'pages'), { recursive: true })
+        await fs.writeFile(path.join(dir, 'config', 'app.yaml'), 'theme: shared\n')
+        expect(await starterSetsTheme(dir, 'a')).toBe(true)
+    })
+})
+
+describe('applyStarter with a variant', () => {
+    let site
+    const read = (...p) => fs.readFile(path.join(site, ...p), 'utf-8')
+    const has = (...p) => fssync.existsSync(path.join(site, ...p))
+    const siteDeps = async () => JSON.parse(await read('package.json')).dependencies
+
+    beforeEach(async () => {
+        site = path.join(workdir, 'site')
+        await fs.mkdir(site)
+        await fs.writeFile(
+            path.join(site, 'package.json'),
+            JSON.stringify({ name: 'site', dependencies: { '@nera-static/nera': '^1.0.0' } }),
+        )
+    })
+
+    it('lays variant b over the shared files, b winning, and takes only its dependencies', async () => {
+        const lines = []
+        const firstSteps = await applyStarter(site, VARIANTS, { log: (l) => lines.push(l), variant: 'b' })
+
+        expect(await read('pages', 'index.md')).toContain('Beta home')
+        expect(await read('pages', 'imprint.md')).toContain('The shared imprint.')
+        expect(has('pages', 'menu.md')).toBe(true)
+        expect(has('pages', 'about.md')).toBe(false)
+        expect(await read('config', 'app.yaml')).toContain('theme: beta')
+        expect(has('config', 'navigation.yaml')).toBe(true)
+        expect(has('variants')).toBe(false)
+        expect(has('README.md')).toBe(false)
+        expect(JSON.parse(await read('package.json')).name).toBe('site')
+
+        expect(await siteDeps()).toEqual({
+            '@nera-static/nera': '^1.0.0',
+            '@nera-static/plugin-beta': '^3.0.0',
+            '@nera-static/plugin-navigation': '^1.0.0',
+            '@nera-static/theme-beta': '^2.0.0',
+        })
+        expect(firstSteps).toBe('## First steps\n\nPut your menu into `pages/menu.md`.')
+        expect(lines).toEqual([
+            '  ✓ Applied the "Variants" starter, look "Beta" (nera-starter-variants)',
+        ])
+    })
+
+    it('gives variant a its own files and dependencies, and the root First steps', async () => {
+        const firstSteps = await applyStarter(site, VARIANTS, { log: () => {}, variant: 'a' })
+
+        expect(await read('pages', 'index.md')).toContain('Shared home')
+        expect(has('pages', 'about.md')).toBe(true)
+        expect(has('pages', 'menu.md')).toBe(false)
+        expect(await read('config', 'app.yaml')).not.toContain('theme:')
+        expect(await siteDeps()).toEqual({
+            '@nera-static/nera': '^1.0.0',
+            '@nera-static/plugin-navigation': '^1.0.0',
+            '@nera-static/theme-alpha': '^1.0.0',
+        })
+        expect(firstSteps).toBe('## First steps\n\nEdit `pages/imprint.md` with your address.')
+    })
+
+    it('lays the default variant over the shared files when no variant is given', async () => {
+        const lines = []
+        await applyStarter(site, VARIANTS, { log: (l) => lines.push(l) })
+        expect(has('pages', 'about.md')).toBe(true)
+        expect(await siteDeps()).not.toHaveProperty('@nera-static/theme-beta')
+        expect(lines).toEqual([
+            '  ✓ Applied the "Variants" starter, look "Alpha" (nera-starter-variants)',
+        ])
+    })
+
+    it('keeps a dependency two variants name for either of them', async () => {
+        const dir = path.join(workdir, 'starter')
+        await fs.mkdir(dir)
+        const manifest = variantsManifest(
+            {
+                variants: [
+                    { id: 'a', label: 'A', dependencies: ['@nera-static/theme-a', 'p-both'] },
+                    { id: 'b', label: 'B', dependencies: ['p-both'] },
+                ],
+            },
+            { '@nera-static/theme-a': '^1.0.0', 'p-both': '^2.0.0' },
+        )
+        await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify(manifest))
+        await applyStarter(site, dir, { log: () => {}, variant: 'b' })
+        expect(await siteDeps()).toEqual({ '@nera-static/nera': '^1.0.0', 'p-both': '^2.0.0' })
+    })
+
+    it('refuses an unknown variant before writing anything', async () => {
+        await expect(applyStarter(site, VARIANTS, { log: () => {}, variant: 'c' })).rejects.toThrow(
+            'has no variant "c". Choose one of: a, b.',
+        )
+        expect(await fs.readdir(site)).toEqual(['package.json'])
+    })
+
+    it('does not follow symlinks in a variant, nor a symlinked variant folder', async () => {
+        const dir = path.join(workdir, 'starter')
+        await fs.cp(VARIANTS, dir, { recursive: true })
+        const outside = path.join(workdir, 'outside')
+        await fs.mkdir(path.join(outside, 'pages'), { recursive: true })
+        await fs.writeFile(path.join(outside, 'pages', 'secret.md'), 'secret')
+        await fs.symlink(path.join(outside, 'pages', 'secret.md'), path.join(dir, 'variants', 'b', 'pages', 'link.md'))
+        await fs.rm(path.join(dir, 'variants', 'a'), { recursive: true })
+        await fs.symlink(outside, path.join(dir, 'variants', 'a'))
+
+        await applyStarter(site, dir, { log: () => {}, variant: 'b' })
+        expect(has('pages', 'menu.md')).toBe(true)
+        expect(has('pages', 'link.md')).toBe(false)
+
+        await fs.rm(site, { recursive: true })
+        await fs.mkdir(site)
+        await fs.writeFile(path.join(site, 'package.json'), '{"name":"site"}')
+        await applyStarter(site, dir, { log: () => {}, variant: 'a' })
+        expect(has('pages', 'secret.md')).toBe(false)
+        expect(has('pages', 'index.md')).toBe(true)
+    })
+
+    it('ignores a variants/ folder of a starter that declares no variants', async () => {
+        const dir = path.join(workdir, 'starter')
+        await fs.cp(FIXTURE, dir, { recursive: true })
+        await fs.mkdir(path.join(dir, 'variants', 'a', 'pages'), { recursive: true })
+        await fs.writeFile(path.join(dir, 'variants', 'a', 'pages', 'extra.md'), 'extra')
+
+        const lines = []
+        const firstSteps = await applyStarter(site, dir, { log: (l) => lines.push(l) })
+        expect(has('pages', 'extra.md')).toBe(false)
+        expect(has('variants')).toBe(false)
+        expect(await siteDeps()).toEqual({
+            '@nera-static/nera': '^1.0.0',
+            '@nera-static/plugin-navigation': '^1.0.0',
+        })
+        expect(firstSteps).toMatch(/^## First steps\n\nEdit `pages\/about\.md`/)
+        expect(lines).toEqual(['  ✓ Applied the "Minimal" starter (nera-starter-minimal)'])
+        await expect(applyStarter(site, dir, { log: () => {}, variant: 'a' })).rejects.toThrow(
+            'This starter has no variants; leave out --variant.',
         )
     })
 })

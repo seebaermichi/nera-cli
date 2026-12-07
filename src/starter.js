@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import fssync from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { isPlainObject } from '@nera-static/plugin-utils/values'
+import { isPlainObject, isText } from '@nera-static/plugin-utils/values'
 import { runNpmAsync, spawnChild } from './npm.js'
 
 // What `--starter` accepts, validated before anything is written because the
@@ -155,7 +155,10 @@ export async function fetchStarter(
 }
 
 // The starter's package.json. Only a package with a `nera.starter` field is a
-// starter; anything else is refused before the site is written.
+// starter; anything else is refused before the site is written. A
+// `nera.starter.variants` declaration (shared files at the root, each
+// variant's in `variants/<id>/`) is checked here too, and an invalid one is
+// refused the same way.
 export async function readStarterManifest(dir, spec = dir) {
     let pkg
     try {
@@ -173,14 +176,133 @@ export async function readStarterManifest(dir, spec = dir) {
                 '`nera.starter` field.',
         )
     }
+    const problem = variantsProblem(starter, pkg.dependencies)
+    if (problem) {
+        throw new Error(`"${spec}" is not a valid Nera starter: ${problem}.`)
+    }
     return pkg
 }
 
+// What `--variant` and `nera.starter.variants[].id` accept.
+const VARIANT_ID = /^[a-z0-9][a-z0-9-]*$/
+
+const isVariantId = (id) => typeof id === 'string' && VARIANT_ID.test(id)
+
+export function validateVariantId(id) {
+    if (isVariantId(id)) return id
+    throw new Error(
+        `Invalid variant "${id}". A variant id is lowercase letters, digits ` +
+            'and dashes (e.g. werkbank).',
+    )
+}
+
+// What is wrong with `nera.starter.variants`/`default`, or null. A starter
+// without either is fine (it has no variants).
+function variantsProblem(starter, dependencies) {
+    const { variants } = starter
+    if (variants === undefined) {
+        return starter.default === undefined
+            ? null
+            : '`nera.starter.default` names a variant, but there is no `nera.starter.variants`'
+    }
+    if (!Array.isArray(variants) || variants.length === 0) {
+        return '`nera.starter.variants` must be a non-empty list'
+    }
+    const ids = new Set()
+    for (const [i, variant] of variants.entries()) {
+        const where = `\`nera.starter.variants[${i}]\``
+        if (!isPlainObject(variant)) return `${where} must be a mapping`
+        if (!isVariantId(variant.id)) {
+            return `${where}.id must be lowercase letters, digits and dashes`
+        }
+        if (ids.has(variant.id)) return `the variant id "${variant.id}" is declared twice`
+        ids.add(variant.id)
+        if (!isText(variant.label)) return `the variant "${variant.id}" needs a label`
+        if (variant.description !== undefined && typeof variant.description !== 'string') {
+            return `the description of the variant "${variant.id}" must be text`
+        }
+        const names = variant.dependencies ?? []
+        if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) {
+            return `the dependencies of the variant "${variant.id}" must be a list of package names`
+        }
+        const missing = names.find((name) => typeof dependencies?.[name] !== 'string')
+        if (missing) {
+            return (
+                `the variant "${variant.id}" names "${missing}", which is not in ` +
+                'the package\'s `dependencies`'
+            )
+        }
+    }
+    if (starter.default === undefined) {
+        return '`nera.starter.default` must name the variant taken without a choice'
+    }
+    if (!ids.has(starter.default)) {
+        return `\`nera.starter.default\` names "${starter.default}", which is no declared variant`
+    }
+    return null
+}
+
+// The variant `id` of a manifest `readStarterManifest` accepted. Throws for a
+// starter without variants and for an id it does not declare.
+function findVariant(pkg, id) {
+    const { label = pkg.name, variants } = pkg.nera.starter
+    if (!variants) throw new Error('This starter has no variants; leave out --variant.')
+    const found = variants.find((v) => v.id === id)
+    if (found) return found
+    throw new Error(
+        `The starter "${label}" has no variant "${id}". ` +
+            `Choose one of: ${variants.map((v) => v.id).join(', ')}.`,
+    )
+}
+
+// Which variant of a checked manifest to lay over the shared files: the
+// `variant` asked for, else what `chooseVariant({ label, variants, default })`
+// returns (interactive callers only), else `default`. null for a starter
+// without variants, which never reads `variants/`.
+export async function pickVariant(pkg, { variant, chooseVariant } = {}) {
+    const starter = pkg.nera.starter
+    if (variant !== undefined && variant !== null) {
+        return findVariant(pkg, validateVariantId(variant)).id
+    }
+    if (!starter.variants) return null
+    if (!chooseVariant) return starter.default
+    const chosen = await chooseVariant({
+        label: starter.label ?? pkg.name,
+        variants: starter.variants,
+        default: starter.default,
+    })
+    return findVariant(pkg, chosen).id
+}
+
+const VARIANTS_DIR = 'variants'
+
+// The folder of a variant, or null when it is missing or reached through a
+// symlink (which is never followed, as everywhere in a starter).
+const variantDir = (starterDir, variant) => {
+    const dir = path.join(starterDir, VARIANTS_DIR, variant)
+    for (const p of [path.dirname(dir), dir]) {
+        try {
+            if (!fssync.lstatSync(p).isDirectory()) return null
+        } catch {
+            return null
+        }
+    }
+    return dir
+}
+
 // Does the starter's config/app.yaml pick a theme? Then the base template's
-// own views (nera:scaffold-default) are left out, as with `--theme`.
-export async function starterSetsTheme(dir) {
+// own views (nera:scaffold-default) are left out, as with `--theme`. With a
+// variant, its own config/app.yaml decides when it has one (it replaces the
+// shared one whole), else the root's.
+export async function starterSetsTheme(dir, variant = null) {
+    const own = variant ? variantDir(dir, variant) : null
+    const variantYaml = own ? path.join(own, 'config', 'app.yaml') : null
+    const file =
+        variantYaml && fssync.existsSync(variantYaml)
+            ? variantYaml
+            : path.join(dir, 'config', 'app.yaml')
     try {
-        const yaml = await fs.readFile(path.join(dir, 'config', 'app.yaml'), 'utf-8')
+        const yaml = await fs.readFile(file, 'utf-8')
         return /^theme:[ \t]*[^\s#]/m.test(yaml)
     } catch {
         return false
@@ -194,15 +316,12 @@ export const STARTER_ENTRIES = ['pages', 'config', 'theme', 'assets', 'plugins',
 // The site's own CLI dependency is never replaced by a starter's.
 const OWN_PACKAGE = '@nera-static/nera'
 
-// Lay the starter over a scaffolded site, file by file (the starter wins),
-// and merge its `dependencies` into the site's package.json. Symlinks are not
-// copied. Returns the "First steps" section of the starter's README, or null.
-// The one message goes to `log`.
-export async function applyStarter(targetDir, starterDir, { log = console.log } = {}) {
-    const pkg = await readStarterManifest(starterDir)
+// Copy a folder's STARTER_ENTRIES over the site, file by file (the folder
+// wins). Symlinks are not copied.
+async function copyEntries(fromDir, targetDir) {
     const notLink = async (src) => !(await fs.lstat(src)).isSymbolicLink()
     for (const entry of STARTER_ENTRIES) {
-        const from = path.join(starterDir, entry)
+        const from = path.join(fromDir, entry)
         if (!fssync.existsSync(from) || !(await notLink(from))) continue
         await fs.cp(from, path.join(targetDir, entry), {
             recursive: true,
@@ -210,12 +329,57 @@ export async function applyStarter(targetDir, starterDir, { log = console.log } 
             filter: notLink,
         })
     }
+}
 
-    const deps = Object.fromEntries(
+// The starter's dependencies for the site, never `@nera-static/nera`. With a
+// variant: the shared ones (named by no variant) plus the chosen variant's,
+// all with their top-level ranges, so another variant's theme stays out.
+function starterDependencies(pkg, chosen) {
+    const elsewhere = new Set(
+        chosen
+            ? pkg.nera.starter.variants
+                .filter((v) => v !== chosen)
+                .flatMap((v) => v.dependencies ?? [])
+            : [],
+    )
+    for (const name of chosen?.dependencies ?? []) elsewhere.delete(name)
+    return Object.fromEntries(
         Object.entries(pkg.dependencies ?? {}).filter(
-            ([name, range]) => name !== OWN_PACKAGE && typeof range === 'string',
+            ([name, range]) =>
+                name !== OWN_PACKAGE && typeof range === 'string' && !elsewhere.has(name),
         ),
     )
+}
+
+async function readFirstSteps(dir) {
+    try {
+        return firstStepsSection(await fs.readFile(path.join(dir, 'README.md'), 'utf-8'))
+    } catch {
+        return null
+    }
+}
+
+// Lay the starter over a scaffolded site, file by file (the starter wins),
+// and merge its `dependencies` into the site's package.json. With a `variant`
+// (pickVariant; the starter's `default` when it has variants and none is
+// given), its `variants/<id>/` entries follow the shared ones and win;
+// nothing else under `variants/` is copied. Symlinks are not copied. Returns
+// the "First steps" section of the variant's README, else the starter's, or
+// null. The one message goes to `log`.
+export async function applyStarter(
+    targetDir,
+    starterDir,
+    { log = console.log, variant = null } = {},
+) {
+    const pkg = await readStarterManifest(starterDir)
+    const id = variant ?? pkg.nera.starter.default ?? null
+    const chosen = id === null ? null : findVariant(pkg, id)
+    const ownDir = chosen ? variantDir(starterDir, chosen.id) : null
+
+    await copyEntries(starterDir, targetDir)
+    if (ownDir) await copyEntries(ownDir, targetDir)
+
+    const deps = starterDependencies(pkg, chosen)
     if (Object.keys(deps).length > 0) {
         const pkgPath = path.join(targetDir, 'package.json')
         const site = JSON.parse(await fs.readFile(pkgPath, 'utf-8'))
@@ -224,13 +388,10 @@ export async function applyStarter(targetDir, starterDir, { log = console.log } 
     }
 
     const label = pkg.nera.starter.label ?? pkg.name
-    log(`  ✓ Applied the "${label}" starter${pkg.name ? ` (${pkg.name})` : ''}`)
+    const look = chosen ? `, look "${chosen.label}"` : ''
+    log(`  ✓ Applied the "${label}" starter${look}${pkg.name ? ` (${pkg.name})` : ''}`)
 
-    try {
-        return firstStepsSection(await fs.readFile(path.join(starterDir, 'README.md'), 'utf-8'))
-    } catch {
-        return null
-    }
+    return (ownDir ? await readFirstSteps(ownDir) : null) ?? readFirstSteps(starterDir)
 }
 
 const FIRST_STEPS = /^## +first steps *#* *$/i

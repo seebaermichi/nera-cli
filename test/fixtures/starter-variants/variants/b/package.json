@@ -1,0 +1,4 @@
+{
+    "name": "stray-variant-package",
+    "dependencies": { "left-pad": "^1.3.0" }
+}

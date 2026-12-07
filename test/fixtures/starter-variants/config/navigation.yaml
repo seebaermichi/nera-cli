@@ -1,0 +1,4 @@
+# Shared by both variants.
+elements:
+  - href: /index.html
+    name: Home
