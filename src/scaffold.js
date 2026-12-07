@@ -10,9 +10,11 @@ import { skillSourceDir, syncSkill } from './skill.js'
 import {
     applyStarter,
     fetchStarter as defaultFetchStarter,
+    pickVariant,
     readStarterManifest,
     starterSetsTheme,
     validateStarterSpec,
+    validateVariantId,
 } from './starter.js'
 
 // Directory-safe and npm-safe: no separators, no traversal, no leading dot or
@@ -377,6 +379,14 @@ function appendToMessage(err, text) {
 // folder, while in place nothing is removed and the error names what was
 // written. A failed install, by contrast, keeps the folder (`npm install`
 // can be rerun there).
+//
+// A starter with variants lays one of them over its shared files: `variant`
+// (an id the starter declares), else what `chooseVariant({ label, variants,
+// default })` returns — a callback for interactive callers, called only when
+// the starter has variants and no `variant` is given; it may throw (e.g.
+// Cancelled) and nothing is written — else the starter's `default`. The
+// variant is picked after the download and before anything is written.
+// `createSite` itself never prompts.
 // `fetchStarter(spec, { cwd, log, env, signal })` → `{ dir, cleanup }` and
 // `execNpm(args, { cwd, stdio, env, signal })`, which returns stdout or a
 // promise of it, are injectable for tests.
@@ -386,6 +396,8 @@ export async function createSite(projectName, options = {}) {
         cwd = process.cwd(),
         theme,
         starter,
+        variant,
+        chooseVariant,
         name,
         lang,
         log = console.log,
@@ -405,6 +417,12 @@ export async function createSite(projectName, options = {}) {
         throw new Error(
             'A starter brings its own theme; use --starter or --theme, not both.',
         )
+    }
+    if (variant !== undefined) {
+        if (starter === undefined) {
+            throw new Error('--variant needs --starter: a variant is one look of a starter kit.')
+        }
+        validateVariantId(variant)
     }
     if (name !== undefined) validateSiteName(name)
     if (lang !== undefined) validateLang(lang)
@@ -446,15 +464,23 @@ export async function createSite(projectName, options = {}) {
         starter === undefined ? null : await fetchStarter(starter, { cwd, log, env, signal })
     let firstSteps = null
     try {
-        if (fetched) await readStarterManifest(fetched.dir, starter)
-        const skipStarters = Boolean(theme) || (fetched ? await starterSetsTheme(fetched.dir) : false)
+        // Picked before anything is written: an unknown id, a variant for a
+        // starter without variants or a cancelled choice leaves nothing.
+        const picked = fetched
+            ? await pickVariant(await readStarterManifest(fetched.dir, starter), {
+                variant,
+                chooseVariant,
+            })
+            : null
+        const skipStarters =
+            Boolean(theme) || (fetched ? await starterSetsTheme(fetched.dir, picked) : false)
 
         log(`📦 Creating a new Nera site in ${targetDir}...`)
         try {
             await copyDir(templateDir(), targetDir, { skipStarters, log })
             await personalize(targetDir, packageName, log)
             if (theme) await applyTheme(targetDir, theme, log)
-            if (fetched) firstSteps = await applyStarter(targetDir, fetched.dir, { log })
+            if (fetched) firstSteps = await applyStarter(targetDir, fetched.dir, { log, variant: picked })
             await applyNameAndLang(targetDir, { name, lang }, log)
             await addSkill(targetDir, log)
             signal?.throwIfAborted()

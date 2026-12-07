@@ -59,10 +59,18 @@ const logToStderr = (line) => process.stderr.write(`${line}\n`)
  *
  * @param {string} projectName the new folder under `cwd`, or `.` to scaffold
  *     into `cwd` itself (which must be empty)
- * @param {{ cwd?: string, starter?: string, theme?: string, name?: string,
- *     lang?: string, install?: boolean, log?: (line: string) => void,
- *     env?: NodeJS.ProcessEnv, signal?: AbortSignal }} [options]
- *     `starter` and `theme` exclude each other; `install` (default true) runs
+ * @param {{ cwd?: string, starter?: string, variant?: string,
+ *     chooseVariant?: (choice: { label: string, variants: object[],
+ *     default: string }) => string|Promise<string>, theme?: string,
+ *     name?: string, lang?: string, install?: boolean,
+ *     log?: (line: string) => void, env?: NodeJS.ProcessEnv,
+ *     signal?: AbortSignal }} [options]
+ *     `starter` and `theme` exclude each other; `variant` picks one of the
+ *     starter's variants by id (it needs `starter`; without it a starter with
+ *     variants gives its `default`); `chooseVariant` is for interactive
+ *     callers and never needed: called only when the starter has variants
+ *     and no `variant` is given, it returns the chosen id, and an error it
+ *     throws aborts before anything is written; `install` (default true) runs
  *     `npm install`; `log` receives every progress line (default: stderr);
  *     `env` (default process.env) is the environment of every child
  *     (`npm --version`, `npm pack`, `tar`, `npm install`); `signal` kills the

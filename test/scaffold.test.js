@@ -929,6 +929,131 @@ describe('scaffoldProject with a starter', () => {
     })
 })
 
+const VARIANTS = path.resolve(import.meta.dirname, 'fixtures/starter-variants')
+
+describe('createSite with starter variants', () => {
+    // A download stub over a fixture: the fixture itself, and a cleanup spy.
+    const stubFetch = (dir = VARIANTS) => {
+        const cleanup = vi.fn(async () => {})
+        return { cleanup, fetchStarter: vi.fn(async () => ({ dir, cleanup })) }
+    }
+    const create = (projectName, options) =>
+        createSite(projectName, { cwd: workdir, install: false, log: () => {}, ...options })
+    const deps = async (target) =>
+        JSON.parse(await read(target, 'package.json')).dependencies
+
+    it('lays variant b over the shared files, with b\'s dependencies and no scaffold views', async () => {
+        const { fetchStarter, cleanup } = stubFetch()
+        const { dir } = await create('site', { starter: 'variants', variant: 'b', fetchStarter })
+
+        expect(await read(dir, 'pages/index.md')).toBe(await read(VARIANTS, 'variants/b/pages/index.md'))
+        expect(await read(dir, 'pages/menu.md')).toBe(await read(VARIANTS, 'variants/b/pages/menu.md'))
+        expect(await read(dir, 'pages/imprint.md')).toBe(await read(VARIANTS, 'pages/imprint.md'))
+        expect(await read(dir, 'config/navigation.yaml')).toBe(await read(VARIANTS, 'config/navigation.yaml'))
+        expect(await read(dir, 'config/app.yaml')).toBe(await read(VARIANTS, 'variants/b/config/app.yaml'))
+        expect(fssync.existsSync(path.join(dir, 'pages/about.md'))).toBe(false)
+        expect(fssync.existsSync(path.join(dir, 'variants'))).toBe(false)
+        // b's config/app.yaml sets a theme: the scaffold-default views go.
+        for (const rel of STARTERS) {
+            expect(fssync.existsSync(path.join(dir, rel))).toBe(false)
+        }
+        expect(await deps(dir)).toEqual({
+            '@nera-static/nera': OWN_RANGE,
+            '@nera-static/plugin-beta': '^3.0.0',
+            '@nera-static/plugin-navigation': '^1.0.0',
+            '@nera-static/theme-beta': '^2.0.0',
+        })
+        expect(cleanup).toHaveBeenCalledOnce()
+    })
+
+    it('gives the default variant a without `variant`, keeping the scaffold views', async () => {
+        const { fetchStarter, cleanup } = stubFetch()
+        const { dir, firstSteps } = await create('site', { starter: 'variants', fetchStarter })
+
+        expect(await read(dir, 'pages/index.md')).toBe(await read(VARIANTS, 'pages/index.md'))
+        expect(await read(dir, 'pages/about.md')).toBe(await read(VARIANTS, 'variants/a/pages/about.md'))
+        expect(await read(dir, 'config/app.yaml')).toBe(await read(VARIANTS, 'variants/a/config/app.yaml'))
+        expect(fssync.existsSync(path.join(dir, 'pages/menu.md'))).toBe(false)
+        for (const rel of STARTERS) {
+            expect(fssync.existsSync(path.join(dir, rel))).toBe(true)
+        }
+        expect(await deps(dir)).toEqual({
+            '@nera-static/nera': OWN_RANGE,
+            '@nera-static/plugin-navigation': '^1.0.0',
+            '@nera-static/theme-alpha': '^1.0.0',
+        })
+        // a has no README of its own: the root's First steps.
+        expect(firstSteps).toMatch(/Edit `pages\/imprint\.md`/)
+        expect(cleanup).toHaveBeenCalledOnce()
+    })
+
+    it('asks chooseVariant with { label, variants, default } when no variant is given', async () => {
+        const { fetchStarter } = stubFetch()
+        const chooseVariant = vi.fn(async () => 'b')
+        const { dir } = await create('site', { starter: 'variants', fetchStarter, chooseVariant })
+
+        const manifest = JSON.parse(await read(VARIANTS, 'package.json')).nera.starter
+        expect(chooseVariant).toHaveBeenCalledOnce()
+        expect(chooseVariant).toHaveBeenCalledWith({
+            label: 'Variants',
+            variants: manifest.variants,
+            default: 'a',
+        })
+        expect(fssync.existsSync(path.join(dir, 'pages/menu.md'))).toBe(true)
+    })
+
+    it('does not call chooseVariant when `variant` is given or the starter has none', async () => {
+        const chooseVariant = vi.fn(async () => 'a')
+        await create('given', { starter: 'variants', variant: 'b', ...stubFetch(), chooseVariant })
+        await create('plain', { starter: 'minimal', ...stubFetch(FIXTURE), chooseVariant })
+        expect(chooseVariant).not.toHaveBeenCalled()
+        expect(fssync.existsSync(path.join(workdir, 'plain/pages/about.md'))).toBe(true)
+    })
+
+    it.each([
+        ['an unknown variant', { starter: 'variants', variant: 'zzz' }, VARIANTS,
+            /The starter "Variants" has no variant "zzz"\. Choose one of: a, b\./],
+        ['a variant for a starter without variants', { starter: 'minimal', variant: 'b' }, FIXTURE,
+            /This starter has no variants; leave out --variant\./],
+        ['an unknown id from chooseVariant', { starter: 'variants', chooseVariant: async () => 'zzz' },
+            VARIANTS, /has no variant "zzz"\. Choose one of: a, b\./],
+        ['a cancelled chooseVariant', {
+            starter: 'variants',
+            chooseVariant: async () => { throw new Error('Cancelled') },
+        }, VARIANTS, /^Cancelled$/],
+    ])('refuses %s after the download, writing nothing and cleaning up', async (_, options, dir, message) => {
+        const { fetchStarter, cleanup } = stubFetch(dir)
+        await expect(create('site', { ...options, fetchStarter })).rejects.toThrow(message)
+        expect(cleanup).toHaveBeenCalledOnce()
+        expect(await fs.readdir(workdir)).toEqual([])
+    })
+
+    it('leaves the current folder untouched for an unknown variant (`nera new .`)', async () => {
+        await fs.writeFile(path.join(workdir, 'AGENTS.md'), '# mine\n')
+        const { fetchStarter, cleanup } = stubFetch()
+        await expect(
+            create('.', { starter: 'variants', variant: 'zzz', fetchStarter }),
+        ).rejects.toThrow(/has no variant "zzz"/)
+        expect(cleanup).toHaveBeenCalledOnce()
+        expect(await fs.readdir(workdir)).toEqual(['AGENTS.md'])
+        expect(await read(workdir, 'AGENTS.md')).toBe('# mine\n')
+    })
+
+    it.each([
+        ['without a starter', { variant: 'b' }, /--variant needs --starter/],
+        ['with a malformed id', { starter: 'variants', variant: 'B!' }, /Invalid variant "B!"/],
+    ])('refuses a variant %s before the npm probe and the download', async (_, options, message) => {
+        const { fetchStarter } = stubFetch()
+        const execNpm = vi.fn()
+        await expect(
+            create('site', { ...options, install: true, execNpm, fetchStarter }),
+        ).rejects.toThrow(message)
+        expect(execNpm).not.toHaveBeenCalled()
+        expect(fetchStarter).not.toHaveBeenCalled()
+        expect(await fs.readdir(workdir)).toEqual([])
+    })
+})
+
 describe('scaffoldProject without a starter or flags', () => {
     it('matches the template file for file (today\'s behaviour)', async () => {
         const target = await scaffoldProject('plain', { cwd: workdir, install: false })
