@@ -29,7 +29,9 @@ afterEach(async () => {
     await fs.rm(workdir, { recursive: true, force: true })
 })
 
-describe('new → build', () => {
+// Every test scaffolds and builds a whole site: alone ~2 s each, but past the
+// 5 s default when the complete suite runs in parallel (the pre-push hook).
+describe('new → build', { timeout: 30_000 }, () => {
     it('scaffolds a site and renders it to public/index.html', async () => {
         const target = await scaffoldProject('site', {
             cwd: workdir,
