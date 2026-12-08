@@ -24,16 +24,26 @@
 #
 # Runs in .github/workflows/smoke.yml, on Linux and on Windows (Git Bash).
 #
-# Usage: scripts/smoke.sh <starter|none>
+# Usage: scripts/smoke.sh <starter|none> [<variant>]
 #   starter   a `--starter` spec, e.g. blank, blog, business or portfolio
 #   none      no starter: the base template
+#   variant   a `--variant` of the starter, e.g. werkbank for business;
+#             without it the starter's default look
 set -euo pipefail
 
-if [ $# -ne 1 ]; then
-    echo 'Usage: scripts/smoke.sh <starter|none>' >&2
+usage='Usage: scripts/smoke.sh <starter|none> [<variant>]'
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+    echo "$usage" >&2
     exit 2
 fi
 starter=$1
+variant=${2:-}
+if [ "$starter" = none ] && [ -n "$variant" ]; then
+    echo 'A variant needs a starter.' >&2
+    echo "$usage" >&2
+    exit 2
+fi
+label=$starter${variant:+ $variant}
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work=$(mktemp -d)
@@ -47,7 +57,7 @@ if command -v cygpath > /dev/null; then
 fi
 nera="$root/bin/nera.js"
 
-echo "node $(node --version), npm $(npm --version), starter: $starter"
+echo "node $(node --version), npm $(npm --version), starter: $label"
 
 # A failing `npm view` (network, registry) fails the run rather than reading
 # as "unpublished".
@@ -67,6 +77,9 @@ args=(new site --yes)
 if [ "$starter" != none ]; then
     args+=(--starter "$starter")
 fi
+if [ -n "$variant" ]; then
+    args+=(--variant "$variant")
+fi
 if [ -n "$tarball" ]; then
     args+=(--no-install)
 fi
@@ -80,4 +93,4 @@ npm run build
 npm run validate
 npx nera update
 npm run build
-echo "✅ smoke ($starter) passed"
+echo "✅ smoke ($label) passed"

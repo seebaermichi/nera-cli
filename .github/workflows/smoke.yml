@@ -24,6 +24,18 @@ jobs:
                 # 22.12.0 is the `engines.node` floor (bundles npm 10.9).
                 node-version: ['22.12.0', 24]
                 starter: [none, blank, blog, stack, ansitz, umwege, business, portfolio]
+                # Every row above builds its starter's default look. The empty
+                # `variant` is an original matrix value, so each `include`
+                # below would overwrite it and becomes a row of its own
+                # instead of being merged into the `business` row.
+                variant: ['']
+                include:
+                    - { node-version: '22.12.0', starter: business, variant: werkbank }
+                    - { node-version: '22.12.0', starter: business, variant: sprechzeit }
+                    - { node-version: '22.12.0', starter: business, variant: tresen }
+                    - { node-version: 24, starter: business, variant: werkbank }
+                    - { node-version: 24, starter: business, variant: sprechzeit }
+                    - { node-version: 24, starter: business, variant: tresen }
 
         steps:
             - uses: actions/checkout@v7
@@ -37,8 +49,27 @@ jobs:
             - name: Install dependencies
               run: npm ci
 
-            - name: Smoke test (${{ matrix.starter }})
-              run: bash scripts/smoke.sh ${{ matrix.starter }}
+            - name: Smoke test (${{ matrix.starter }}${{ matrix.variant && format(' {0}', matrix.variant) || '' }})
+              run: bash scripts/smoke.sh ${{ matrix.starter }} ${{ matrix.variant }}
+
+    # The variants `BUNDLED_STARTERS` keeps by hand (the offline list of
+    # `nera new` and `listCatalog`) against each starter's published manifest.
+    # Network, so here and not in `test.yml`.
+    bundled-variants:
+        runs-on: ubuntu-latest
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Use Node.js 24
+              uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            # No `npm ci`: the script imports only src/starters.js, which
+            # has no dependencies.
+            - name: Bundled variants match npm
+              run: node scripts/check-bundled-variants.js
 
     # Windows: npm is `npm.cmd` there, which Node spawns only through a shell
     # (src/npm.js), and a GNU tar reads `C:` as a remote host (src/starter.js).
