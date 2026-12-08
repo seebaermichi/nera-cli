@@ -89,6 +89,16 @@ async function search(fetch, text, timeout) {
         .filter((pkg) => typeof pkg?.name === 'string')
 }
 
+// `{ variants }` for an official package whose bundled starter has variants
+// (fresh `{ id, label }` copies, so a caller cannot change BUNDLED_STARTERS),
+// `{}` otherwise. Matched by the full package name: a third-party package
+// never gets any.
+const bundledVariants = (pkg, official) => {
+    const bundled = official && BUNDLED_STARTERS.find((starter) => starter.package === pkg)
+    if (!bundled?.variants) return {}
+    return { variants: bundled.variants.map(({ id, label }) => ({ id, label })) }
+}
+
 const entry = (kind, pkg, official) => ({
     name: official ? pkg.name.slice(kind.prefix.length) : pkg.name,
     package: pkg.name,
@@ -96,6 +106,7 @@ const entry = (kind, pkg, official) => ({
     description: typeof pkg.description === 'string' ? pkg.description : '',
     official,
     npm: typeof pkg.links?.npm === 'string' ? pkg.links.npm : npmUrl(pkg.name),
+    ...bundledVariants(pkg.name, official),
 })
 
 // The official starters shipped with the CLI, in catalog shape, for when the
@@ -108,6 +119,7 @@ const bundledStarters = () =>
         description,
         official: true,
         npm: npmUrl(pkg),
+        ...bundledVariants(pkg, true),
     }))
 
 async function fromRegistry(kind, fetch, timeout) {
@@ -138,12 +150,16 @@ async function fromRegistry(kind, fetch, timeout) {
  *
  * Starters fall back to the official starters bundled with the CLI when the
  * registry cannot be reached; themes and plugins throw a `CatalogError`.
+ * An official starter that offers variants (looks, `nera new --variant`)
+ * carries `variants: [{ id, label }]` from the list bundled with the CLI;
+ * every other entry has no `variants` key.
  *
  * @param {'starters'|'themes'|'plugins'} kind
  * @param {{ fetch?: typeof fetch, timeout?: number }} [options] `timeout` in
  *     milliseconds, per registry request (two run in parallel)
  * @returns {Promise<Array<{ name: string, package: string, version: string|null,
- *     description: string, official: boolean, npm: string }>>}
+ *     description: string, official: boolean, npm: string,
+ *     variants?: Array<{ id: string, label: string }> }>>}
  * @throws {CatalogError} for themes and plugins when the registry fails
  * @throws {TypeError} for an unknown kind
  */

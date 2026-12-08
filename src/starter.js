@@ -441,17 +441,20 @@ export function firstStepsSection(readme) {
     return lines.slice(start, end).join('\n').trim()
 }
 
-// The starters for `nera new`'s picker, `[{ name, package, description }]`:
-// the starter catalog (src/catalog.js), official ones first. Labels come from
-// the search result's description; manifests are not fetched. When the
+// The starters for `nera new`'s picker, `[{ name, package, description }]`,
+// plus `variants: [{ id, label }]` where the catalog has them (official
+// starters with bundled variants): the starter catalog (src/catalog.js),
+// official ones first. Labels come from the search result's description;
+// manifests are not fetched. When the
 // registry cannot be reached, the catalog returns the bundled official
 // starters. Imported lazily: catalog.js imports this module.
 export async function listStarters({ fetch = globalThis.fetch, timeout = 3000 } = {}) {
     const { listCatalog } = await import('./catalog.js')
     const starters = await listCatalog('starters', { fetch, timeout })
-    return starters.map(({ name, package: pkg, description }) => ({
+    return starters.map(({ name, package: pkg, description, variants }) => ({
         name,
         package: pkg,
         description,
+        ...(variants ? { variants } : {}),
     }))
 }

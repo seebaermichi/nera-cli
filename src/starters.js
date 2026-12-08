@@ -2,6 +2,11 @@
 // reached. Hand-kept: add each official @nera-static/starter-* here once it
 // is published, so the offline list never names a package that does not
 // exist.
+//
+// `variants` (optional): the looks a starter offers, `[{ id, label }]` in the
+// order and with the labels of its published `nera.starter.variants`, so the
+// catalog can show them offline too. Only starters with variants carry it;
+// the smoke workflow compares it with the published manifests.
 export const BUNDLED_STARTERS = [
     {
         name: 'ansitz',
@@ -26,6 +31,12 @@ export const BUNDLED_STARTERS = [
         package: '@nera-static/starter-business',
         label: 'Business',
         description: 'A ready-to-edit Nera site for a small business in four looks: Plain for shops and studios, Werkbank for trades, Sprechzeit for practices and consultancies, Tresen for cafés and restaurants. Sample pages, opening hours, a contact form, navigation, responsive images, social links, a sitemap, schema.org structured data and imprint and privacy placeholders. One small script for the contact form.',
+        variants: [
+            { id: 'plain', label: 'Plain' },
+            { id: 'werkbank', label: 'Werkbank' },
+            { id: 'sprechzeit', label: 'Sprechzeit' },
+            { id: 'tresen', label: 'Tresen' },
+        ],
     },
     {
         name: 'portfolio',

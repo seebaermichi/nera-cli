@@ -802,10 +802,11 @@ describe('listStarters', () => {
         for (const { name, package: pkg } of starters) expect(starterSource(name).spec).toBe(pkg)
     })
 
-    const bundled = BUNDLED_STARTERS.map(({ name, package: pkg, description }) => ({
+    const bundled = BUNDLED_STARTERS.map(({ name, package: pkg, description, variants }) => ({
         name,
         package: pkg,
         description,
+        ...(variants ? { variants } : {}),
     }))
 
     it('falls back to the bundled list when fetch throws', async () => {
@@ -822,6 +823,38 @@ describe('listStarters', () => {
             '@nera-static/starter-stack',
             '@nera-static/starter-umwege',
         ])
+    })
+
+    it('passes the bundled variants through for official starters only', async () => {
+        const fetch = registry({
+            nera: [result('@nera-static/starter-business', 'Business'), result('@nera-static/starter-blog', 'A blog')],
+            'nera-starter': [result('@acme/nera-starter-business', 'A copy')],
+        })
+        const starters = await listStarters({ fetch })
+        expect(starters).toEqual([
+            {
+                name: 'blog',
+                package: '@nera-static/starter-blog',
+                description: 'A blog',
+            },
+            {
+                name: 'business',
+                package: '@nera-static/starter-business',
+                description: 'Business',
+                variants: [
+                    { id: 'plain', label: 'Plain' },
+                    { id: 'werkbank', label: 'Werkbank' },
+                    { id: 'sprechzeit', label: 'Sprechzeit' },
+                    { id: 'tresen', label: 'Tresen' },
+                ],
+            },
+            {
+                name: '@acme/nera-starter-business',
+                package: '@acme/nera-starter-business',
+                description: 'A copy',
+            },
+        ])
+        for (const starter of [starters[0], starters[2]]) expect(starter).not.toHaveProperty('variants')
     })
 
     it('keeps every bundled starter resolvable by its name, sorted by package', () => {

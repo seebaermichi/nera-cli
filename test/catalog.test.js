@@ -126,17 +126,73 @@ describe('listCatalog', () => {
     })
 
     it('falls back to the bundled official starters when the registry fails', async () => {
-        const bundled = BUNDLED_STARTERS.map(({ name, package: pkg, description }) => ({
+        const bundled = BUNDLED_STARTERS.map(({ name, package: pkg, description, variants }) => ({
             name,
             package: pkg,
             version: null,
             description,
             official: true,
             npm: `https://www.npmjs.com/package/${pkg}`,
+            ...(variants ? { variants } : {}),
         }))
         expect(await listCatalog('starters', { fetch: failing })).toEqual(bundled)
         const notFound = async () => ({ ok: false, status: 404 })
         expect(await listCatalog('starters', { fetch: notFound })).toEqual(bundled)
+    })
+
+    describe('starter variants', () => {
+        const BUSINESS_VARIANTS = [
+            { id: 'plain', label: 'Plain' },
+            { id: 'werkbank', label: 'Werkbank' },
+            { id: 'sprechzeit', label: 'Sprechzeit' },
+            { id: 'tresen', label: 'Tresen' },
+        ]
+        const variantRegistry = () =>
+            vi.fn(async (url) => {
+                const keyword = new URL(url).searchParams.get('text').replace(/^keywords:/, '')
+                const objects = {
+                    nera: [hit('@nera-static/starter-business'), hit('@nera-static/starter-blog')],
+                    'nera-starter': [hit('@acme/nera-starter-business'), hit('nera-starter-business')],
+                }[keyword] ?? []
+                return { ok: true, status: 200, json: async () => ({ objects }) }
+            })
+        const byPackage = (items) => Object.fromEntries(items.map((item) => [item.package, item]))
+
+        it('gives an official starter its bundled variants from the registry', async () => {
+            const starters = byPackage(await listCatalog('starters', { fetch: variantRegistry() }))
+            expect(starters['@nera-static/starter-business'].variants).toEqual(BUSINESS_VARIANTS)
+        })
+
+        it('gives an official starter its bundled variants in the offline fallback', async () => {
+            const starters = byPackage(await listCatalog('starters', { fetch: failing }))
+            expect(starters['@nera-static/starter-business'].variants).toEqual(BUSINESS_VARIANTS)
+        })
+
+        it('leaves third-party starters and official ones without bundled variants without the key', async () => {
+            for (const fetch of [variantRegistry(), failing]) {
+                const starters = await listCatalog('starters', { fetch })
+                const without = starters.filter((item) => item.package !== '@nera-static/starter-business')
+                expect(without.length).toBeGreaterThan(0)
+                for (const item of without) expect(item).not.toHaveProperty('variants')
+            }
+            const starters = byPackage(await listCatalog('starters', { fetch: variantRegistry() }))
+            expect(Object.keys(starters)).toEqual(expect.arrayContaining([
+                '@nera-static/starter-blog',
+                '@acme/nera-starter-business',
+                'nera-starter-business',
+            ]))
+        })
+
+        it('returns copies, so changing them leaves BUNDLED_STARTERS alone', async () => {
+            for (const fetch of [variantRegistry(), failing]) {
+                const starters = byPackage(await listCatalog('starters', { fetch }))
+                const { variants } = starters['@nera-static/starter-business']
+                variants[0].label = 'Changed'
+                variants.push({ id: 'extra', label: 'Extra' })
+            }
+            const bundled = BUNDLED_STARTERS.find((starter) => starter.name === 'business')
+            expect(bundled.variants).toEqual(BUSINESS_VARIANTS)
+        })
     })
 
     it.each(['themes', 'plugins'])('throws a CatalogError for %s when the registry fails', async (kind) => {

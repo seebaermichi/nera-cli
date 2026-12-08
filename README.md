@@ -433,7 +433,11 @@ if (hasErrors(results)) console.error(results)
     third-party ones; `name` is what `--starter`/`--theme` take. Starters fall
     back to `BUNDLED_STARTERS` (the official starters, exported too) when the
     registry cannot be reached; themes and plugins throw a `CatalogError`.
-    `listStarters()` is the starter list `nera new`'s picker shows.
+    An official starter with looks (`--variant`) also carries
+    `variants: [{ id, label }]`, on both paths; every other entry has no
+    `variants` key.
+    `listStarters()` is the starter list `nera new`'s picker shows, with
+    `variants` where the catalog has them.
 -   `createSite(projectName, { cwd, starter, variant, chooseVariant, theme, name, lang, install, log, env, signal })`
     — what `nera new` does, without a prompt. `projectName` is the new folder
     under `cwd`, or `.` for `cwd` itself. `variant` picks a look of a starter

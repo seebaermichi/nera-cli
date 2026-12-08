@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.34.0] - 2026-12-08
+
+### Added
+
+-   `listCatalog('starters')` and `listStarters()` give an official starter with looks its `variants: [{ id, label }]`, from the registry and in the offline fallback; `BUNDLED_STARTERS` carries them for `business` (Plain, Werkbank, Sprechzeit, Tresen). Every other entry, third-party starters included, has no `variants` key.
+
 ## [1.33.1] - 2026-12-08
 
 ### Changed
