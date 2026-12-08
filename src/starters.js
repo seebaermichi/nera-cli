@@ -25,7 +25,7 @@ export const BUNDLED_STARTERS = [
         name: 'business',
         package: '@nera-static/starter-business',
         label: 'Business',
-        description: 'A ready-to-edit Nera site for a small business on @nera-static/theme-business: home, about, services, opening hours, a contact form, navigation, responsive images, social links, a sitemap, schema.org structured data and imprint and privacy placeholders. One small script for the contact form.',
+        description: 'A ready-to-edit Nera site for a small business in four looks: Plain for shops and studios, Werkbank for trades, Sprechzeit for practices and consultancies, Tresen for cafés and restaurants. Sample pages, opening hours, a contact form, navigation, responsive images, social links, a sitemap, schema.org structured data and imprint and privacy placeholders. One small script for the contact form.',
     },
     {
         name: 'portfolio',

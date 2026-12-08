@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.33.1] - 2026-12-08
+
+### Changed
+
+-   The business starter's offline description (used when the registry cannot be reached) names its four looks, as `@nera-static/starter-business` 2.0.0 does.
+
 ## [1.33.0] - 2026-12-07
 
 ### Added
