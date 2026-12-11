@@ -13,7 +13,10 @@ import { parseDocument } from 'yaml'
 // Committed with the site, so the CLI, the hosted MCP and Nera Pro read the
 // same. Holds no secret: tokens live in the keychain (credentials.js).
 
-export const PUBLISH_CONFIG = path.join('config', 'publish.yaml')
+// The file relative to the site's root, with `/` on every OS (the path of a
+// commit through the GitHub API), and as a path of this OS.
+export const PUBLISH_CONFIG_PATH = 'config/publish.yaml'
+export const PUBLISH_CONFIG = path.join(...PUBLISH_CONFIG_PATH.split('/'))
 const KEYS = ['target', 'repository']
 // Keys that hold a mapping of text values, and the keys each mapping knows.
 const SECTIONS = { netlify: ['site_id'] }
@@ -54,11 +57,9 @@ async function readIfExists(file) {
     }
 }
 
-// The file as a yaml Document, or null when there is none. Throws, naming the
-// file, when it is not valid YAML or not a mapping.
-async function readDocument(file) {
-    const text = await readIfExists(file)
-    if (text === null) return null
+// `text` (the file's content) as a yaml Document. Throws, naming the file,
+// when it is not valid YAML or not a mapping.
+function parseConfig(text) {
     const doc = parseDocument(text)
     if (doc.errors.length > 0) {
         throw new Error(`${PUBLISH_CONFIG} is not valid YAML: ${doc.errors[0].message}`)
@@ -68,6 +69,12 @@ async function readDocument(file) {
         throw new Error(`${PUBLISH_CONFIG} must be a mapping of keys to values`)
     }
     return doc
+}
+
+// The file as a yaml Document, or null when there is none.
+async function readDocument(file) {
+    const text = await readIfExists(file)
+    return text === null ? null : parseConfig(text)
 }
 
 // The known keys of the site's publish config, as `{ target?, repository?,
@@ -110,14 +117,14 @@ function assertText(name, value) {
     }
 }
 
-// Set the given keys in the site's publish config, creating the file when it
-// is missing; a section (`netlify: { site_id }`) sets the keys it names and
-// keeps its others. Comments and keys the CLI does not know are kept.
-// Returns the config as readPublishConfig reads it afterwards.
-export async function writePublishConfig(updates, cwd = process.cwd()) {
-    const file = publishConfigFile(cwd)
-    const text = (await readIfExists(file)) ?? ''
-    const doc = (await readDocument(file)) ?? parseDocument('')
+// The publish config `text` with the given keys set, as the file's new
+// content; `text` is the file as it is, '' when there is none. A section
+// (`netlify: { site_id }`) sets the keys it names and keeps its others.
+// Comments, keys the CLI does not know and the nesting indent of `text` are
+// kept. Pure: reads and writes no file. Throws when `text` is not a valid
+// publish config, or for a key or value the config does not take.
+export function renderPublishConfig(updates, text = '') {
+    const doc = parseConfig(text)
     if (doc.contents === null) doc.contents = doc.createNode({})
     for (const [key, value] of Object.entries(updates)) {
         if (Object.hasOwn(SECTIONS, key)) {
@@ -142,9 +149,18 @@ export async function writePublishConfig(updates, cwd = process.cwd()) {
         if (key === 'repository') parseRepository(value)
         doc.set(key, value)
     }
-    await fs.mkdir(path.dirname(file), { recursive: true })
     // A section keeps the nesting indent the user's file already has.
     const indent = /^( +)[^\s#-]/m.exec(text)?.[1].length ?? 2
-    await fs.writeFile(file, doc.toString({ indent }))
+    return doc.toString({ indent })
+}
+
+// Set the given keys in the site's publish config (renderPublishConfig),
+// creating the file when it is missing. Returns the config as
+// readPublishConfig reads it afterwards.
+export async function writePublishConfig(updates, cwd = process.cwd()) {
+    const file = publishConfigFile(cwd)
+    const content = renderPublishConfig(updates, (await readIfExists(file)) ?? '')
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, content)
     return readPublishConfig(cwd)
 }

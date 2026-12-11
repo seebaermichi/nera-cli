@@ -3,10 +3,11 @@
 // site creation (as a folder, createSite, or as a set of files, siteFiles)
 // and the two validator passes; build, dev, serve and publish
 // stay `nera` child processes, because the engine and every plugin read
-// process.cwd() and log to stdout. The one piece of publish in the API is its
-// deploy workflow, text and path (and the base_path rule that goes with it),
-// so another tool can commit the same `.github/workflows/deploy.yml` and find
-// its runs.
+// process.cwd() and log to stdout. The pieces of publish in the API are the
+// ones a tool without a site folder needs to do the same through the GitHub
+// API: creating the repository (createRepository), and the deploy workflow,
+// text and path (and the base_path rule that goes with it), so it can commit
+// the same `.github/workflows/deploy.yml` and find its runs.
 //
 // Nothing here writes to stdout or reads stdin, so a caller whose stdout is a
 // protocol channel (an MCP server over stdio) can import it as is. Heavy
@@ -18,6 +19,7 @@ import { addPlugin as addPluginWithOptions } from './plugin.js'
 import { STDIO_OFF_STDOUT } from './npm.js'
 import { createRegistry } from './publish/targets.js'
 import { renderWorkflow } from './publish/workflow.js'
+import { createRepository as createRepositoryWithOptions } from './publish/repository.js'
 
 export { listCatalog, CatalogError } from './catalog.js'
 export { listStarters } from './starter.js'
@@ -165,6 +167,52 @@ export function addPlugin(spec, options = {}) {
         stdio: options.stdio ?? STDIO_OFF_STDOUT,
         log: options.log ?? logToStderr,
     })
+}
+
+/**
+ * Create a GitHub repository for a site, the way `nera publish` does for a
+ * site that has none: `POST /user/repos` on the account the token belongs
+ * to, with `auto_init`, so the repository has a first commit on its default
+ * branch that the site's files can be committed onto.
+ *
+ * Nothing is written to disk. `nera publish` records the repository in the
+ * site's `config/publish.yaml`; here that file comes back as `publishConfig`,
+ * for the caller to commit with the site's files.
+ *
+ * The token is a user access token of the "Nera Static" GitHub App
+ * (https://github.com/apps/nera-static), which must be installed on the
+ * account. A repository created this way joins an installation limited to
+ * selected repositories by itself. The token is sent to api.github.com in the
+ * Authorization header only, and is in no log line or error message.
+ *
+ * @param {{ client?: object, token?: string, fetch?: typeof fetch,
+ *     name: string, private?: boolean, log?: (line: string) => void }} options
+ *     `token` is the user's access token, `fetch` (default the global one)
+ *     the function every request goes through; or `client`, an object with
+ *     `post(path, body)` resolving GitHub's parsed JSON and rejecting with an
+ *     error whose `status` is GitHub's HTTP status and whose `message` holds
+ *     GitHub's reasons, in place of both; `name` is the
+ *     repository's name: letters, digits, `.`, `-` and `_`, at most 100
+ *     characters, not `.` or `..` and not ending in `.git`; `private`
+ *     (default false) makes it private, which GitHub Pages serves only on a
+ *     paid plan; `log` receives every progress line (default: stderr).
+ * @returns {Promise<{ repository: string, owner: string, name: string,
+ *     private: boolean, defaultBranch: string, htmlUrl: string,
+ *     created: true, publishConfig: { path: string, content: string } }>}
+ *     `repository` is `owner/name`; `publishConfig` is the site's
+ *     `config/publish.yaml`, `path` relative to the site's root with `/` on
+ *     every OS.
+ * @throws {Error} with a `code`: `invalid_name` (before any request),
+ *     `name_taken` (the account already has a repository of that name) or
+ *     `not_permitted` (GitHub answered 403, other than for a rate limit: the
+ *     app is not installed on the account or may not create repositories;
+ *     the message names the install page). The last two carry GitHub's error
+ *     as `cause`. Any other failure rejects with the error of the request,
+ *     whose `status` is GitHub's HTTP status (0 when GitHub could not be
+ *     reached).
+ */
+export function createRepository({ client, token, fetch, name, private: isPrivate, log = logToStderr } = {}) {
+    return createRepositoryWithOptions({ client, token, fetch, name, private: isPrivate, log })
 }
 
 /**

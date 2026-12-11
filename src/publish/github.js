@@ -121,3 +121,9 @@ export function createGitHubClient({ token, fetch: fetchImpl = globalThis.fetch 
         delete: (path) => request('DELETE', path),
     }
 }
+
+// The client of a function that takes either: `client` as given, else one
+// built from `token` (and `fetch`).
+export function clientOf({ client, token, fetch } = {}) {
+    return client ?? createGitHubClient({ token, fetch })
+}

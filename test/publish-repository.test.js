@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
     ensureInstallation,
     ensureRepository,
+    createRepository,
     INSTALL_PAGE,
     INSTALL_LINES,
     INSTALL_POLL_MS,
@@ -12,7 +13,15 @@ import {
     PRIVATE_NOTE,
     GITHUB_APP_INSTALL,
 } from '../src/publish/repository.js'
-import { readPublishConfig, writePublishConfig, isValidRepoName, parseRepository } from '../src/publish/site-config.js'
+import {
+    readPublishConfig,
+    writePublishConfig,
+    renderPublishConfig,
+    isValidRepoName,
+    parseRepository,
+    PUBLISH_CONFIG,
+} from '../src/publish/site-config.js'
+import { GitHubError } from '../src/publish/github.js'
 import { FAKE_TOKEN, fakeClock, fakeGitHub, recorder } from './helpers/fake-github.js'
 
 // The installation check and the repository of `nera publish` (ROADMAP-ai.md
@@ -319,6 +328,257 @@ describe('ensureRepository', () => {
         await expect(ensureRepository({ client, cwd: folder, log: () => {} }))
             .rejects.toThrow('The folder name "My Site" is not a valid GitHub repository name. Name the repository with --repo, e.g. --repo My-Site')
         expect(requests).toEqual([])
+    })
+})
+
+describe('createRepository', () => {
+    let workdir
+
+    beforeEach(async () => {
+        workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'nera-create-repo-'))
+    })
+
+    afterEach(async () => {
+        vi.restoreAllMocks()
+        await fs.rm(workdir, { recursive: true, force: true })
+    })
+
+    const created = (body) => [201, repoObject('octo', body.name, { private: body.private })]
+    const taken = () => [422, { message: 'Repository creation failed.', errors: [{ resource: 'Repository', field: 'name', message: 'name already exists on this account' }] }]
+
+    it('creates a public repository with auto_init and returns the summary and config/publish.yaml', async () => {
+        const { client, requests } = fakeGitHub({ 'POST /user/repos': created })
+        const { log, lines } = recorder()
+        const result = await createRepository({ client, name: 'my-site', log })
+
+        expect(requests.map((r) => r.route)).toEqual(['POST /user/repos'])
+        expect(requests[0].body).toEqual({ name: 'my-site', private: false, auto_init: true })
+        expect(result).toEqual({
+            repository: 'octo/my-site',
+            owner: 'octo',
+            name: 'my-site',
+            private: false,
+            defaultBranch: 'main',
+            htmlUrl: 'https://github.com/octo/my-site',
+            created: true,
+            publishConfig: { path: 'config/publish.yaml', content: 'repository: octo/my-site\n' },
+        })
+        expect(lines).toEqual([
+            'Creating the public repository my-site on GitHub…',
+            'It is public: anyone can see the site\'s source.',
+        ])
+    })
+
+    it('creates a private repository, with the GitHub Pages plan note', async () => {
+        const { client, requests } = fakeGitHub({ 'POST /user/repos': created })
+        const { log, lines } = recorder()
+        const result = await createRepository({ client, name: 'blog.v2', private: true, log })
+
+        expect(requests[0].body).toEqual({ name: 'blog.v2', private: true, auto_init: true })
+        expect(result.private).toBe(true)
+        expect(result.publishConfig.content).toBe('repository: octo/blog.v2\n')
+        expect(lines).toEqual(['Creating the private repository blog.v2 on GitHub…', PRIVATE_NOTE])
+    })
+
+    it('builds its client from a token and a fetch', async () => {
+        const { fetch, requests } = fakeGitHub({ 'POST /user/repos': created })
+        const { log, lines } = recorder()
+        const result = await createRepository({ token: 'ghu_another_fake_token', fetch, name: 'my-site', log })
+
+        expect(result.repository).toBe('octo/my-site')
+        expect(requests).toHaveLength(1)
+        expect(requests[0].init.headers.Authorization).toBe('Bearer ghu_another_fake_token')
+        expect(JSON.stringify([result, lines])).not.toContain('ghu_another_fake_token')
+    })
+
+    it('needs a client or a token', async () => {
+        await expect(createRepository({ name: 'my-site', log: () => {} })).rejects.toThrow(TypeError)
+    })
+
+    it('refuses an invalid name with the code invalid_name, before any GitHub call or log line', async () => {
+        const { client, requests } = fakeGitHub({ 'POST /user/repos': created })
+        const { log, lines } = recorder()
+        for (const name of ['my site', '..', 'site.git', 'a/b', 'x'.repeat(101), '', undefined]) {
+            const error = await createRepository({ client, name, log }).catch((err) => err)
+            expect(error).toBeInstanceOf(Error)
+            expect(error.code).toBe('invalid_name')
+            expect(error.message).toMatch(/not a valid GitHub repository name/)
+        }
+        await expect(createRepository({ client, name: 'my site', log }))
+            .rejects.toThrow(/e\.g\. my-site$/)
+        // The name is checked first, so not even a client is needed.
+        await expect(createRepository({ name: 'my site', log })).rejects.toMatchObject({ code: 'invalid_name' })
+        expect(requests).toEqual([])
+        expect(lines).toEqual([])
+    })
+
+    it('a taken name is the code name_taken, with GitHub\'s error as cause', async () => {
+        const { client } = fakeGitHub({ 'POST /user/repos': taken })
+        const error = await createRepository({ client, name: 'my-site', log: () => {} }).catch((err) => err)
+
+        expect(error.code).toBe('name_taken')
+        expect(error.message).toBe('You already have a repository named my-site on GitHub. Choose another name with --repo <name>.')
+        expect(error.cause).toBeInstanceOf(GitHubError)
+        expect(error.cause.status).toBe(422)
+    })
+
+    it('a 403 is the code not_permitted, naming the install page and GitHub\'s reason', async () => {
+        const { client } = fakeGitHub({
+            'POST /user/repos': () => [403, { message: 'Resource not accessible by integration' }],
+        })
+        const error = await createRepository({ client, name: 'my-site', log: () => {} }).catch((err) => err)
+
+        expect(error.code).toBe('not_permitted')
+        expect(error.message).toBe(
+            'GitHub did not let Nera Static create the repository my-site ' +
+                '(GitHub answered 403 to POST /user/repos: Resource not accessible by integration). ' +
+                `Install Nera Static on the account, or check what it may do there, at ${INSTALL_PAGE}`,
+        )
+        expect(error.message).not.toContain(FAKE_TOKEN)
+        expect(error.cause.status).toBe(403)
+    })
+
+    it('tells the cases apart by the status of a client that is not github.js\'s', async () => {
+        const failing = (status, message) => ({
+            post: async () => {
+                throw Object.assign(new Error(message), { status })
+            },
+        })
+        await expect(createRepository({ client: failing(422, 'name already exists on this account'), name: 'my-site', log: () => {} }))
+            .rejects.toMatchObject({ code: 'name_taken' })
+        await expect(createRepository({ client: failing(403, 'Forbidden'), name: 'my-site', log: () => {} }))
+            .rejects.toMatchObject({ code: 'not_permitted' })
+    })
+
+    it('passes any other failure on as the client\'s error, without a code: another 422, a rate limit\'s 403, a 500', async () => {
+        const { client } = fakeGitHub({
+            'POST /user/repos': [
+                () => [422, { message: 'Repository creation failed.', errors: [{ message: 'visibility is not allowed' }] }],
+                () => [403, { message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }],
+                () => [500, { message: 'Server Error' }],
+            ],
+        })
+        for (const status of [422, 403, 500]) {
+            const error = await createRepository({ client, name: 'my-site', log: () => {} }).catch((err) => err)
+            expect(error).toBeInstanceOf(GitHubError)
+            expect(error.status).toBe(status)
+            expect(error.code).toBeUndefined()
+        }
+    })
+
+    it('returns the config/publish.yaml that ensureRepository writes into a new site', async () => {
+        const site = path.join(workdir, 'my-site')
+        await fs.mkdir(site)
+        const routes = { 'POST /user/repos': created }
+        await ensureRepository({ client: fakeGitHub(routes).client, cwd: site, log: () => {} })
+        const { publishConfig } = await createRepository({ client: fakeGitHub(routes).client, name: 'my-site', log: () => {} })
+
+        expect(path.join(...publishConfig.path.split('/'))).toBe(PUBLISH_CONFIG)
+        expect(publishConfig.content).toBe(await fs.readFile(path.join(site, PUBLISH_CONFIG), 'utf-8'))
+    })
+
+    it('writes nothing into the working directory', async () => {
+        vi.spyOn(process, 'cwd').mockReturnValue(workdir)
+        const { client } = fakeGitHub({ 'POST /user/repos': [created, taken] })
+        await createRepository({ client, name: 'my-site', log: () => {} })
+        await expect(createRepository({ client, name: 'my-site', log: () => {} })).rejects.toMatchObject({ code: 'name_taken' })
+        expect(await fs.readdir(workdir)).toEqual([])
+    })
+})
+
+describe('ensureRepository on createRepository', () => {
+    let site
+
+    beforeEach(async () => {
+        site = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'nera-repo-')), 'my-site')
+        await fs.mkdir(site)
+    })
+
+    afterEach(async () => {
+        await fs.rm(path.dirname(site), { recursive: true, force: true })
+    })
+
+    const created = (body) => [201, repoObject('octo', body.name, { private: body.private })]
+
+    it('logs the lines of nera publish, the public one with its --private hint', async () => {
+        const { log, lines } = recorder()
+        await ensureRepository({ client: fakeGitHub({ 'POST /user/repos': created }).client, cwd: site, log })
+        expect(lines).toEqual([
+            'Creating the public repository my-site on GitHub…',
+            'It is public: anyone can see the site\'s source. Use --private for a private repository.',
+            `Created https://github.com/octo/my-site and recorded it in ${PUBLISH_CONFIG}`,
+        ])
+    })
+
+    it('logs the plan note for a private one, and resolves no publishConfig', async () => {
+        const { log, lines } = recorder()
+        const result = await ensureRepository({
+            client: fakeGitHub({ 'POST /user/repos': created }).client,
+            cwd: site,
+            options: { private: true },
+            log,
+        })
+        expect(lines).toEqual([
+            'Creating the private repository my-site on GitHub…',
+            PRIVATE_NOTE,
+            `Created https://github.com/octo/my-site and recorded it in ${PUBLISH_CONFIG}`,
+        ])
+        expect(Object.keys(result)).toEqual(['repository', 'owner', 'name', 'private', 'defaultBranch', 'htmlUrl', 'created'])
+    })
+
+    it('sets the repository in an existing config/publish.yaml, keeping its comments, target and netlify section', async () => {
+        const before = '# where this site goes\ntarget: netlify # the host\nnetlify:\n    site_id: abc-123\n'
+        await fs.mkdir(path.join(site, 'config'))
+        await fs.writeFile(path.join(site, PUBLISH_CONFIG), before)
+        await ensureRepository({ client: fakeGitHub({ 'POST /user/repos': created }).client, cwd: site, log: () => {} })
+
+        const after = await fs.readFile(path.join(site, PUBLISH_CONFIG), 'utf-8')
+        expect(after).toBe(`${before}repository: octo/my-site\n`)
+        expect(after).toBe(renderPublishConfig({ repository: 'octo/my-site' }, before))
+    })
+
+    it('a 403 on create is the not_permitted error, and nothing is recorded', async () => {
+        const { client } = fakeGitHub({ 'POST /user/repos': () => [403, { message: 'Resource not accessible by integration' }] })
+        await expect(ensureRepository({ client, cwd: site, log: () => {} }))
+            .rejects.toMatchObject({ code: 'not_permitted', message: expect.stringContaining(INSTALL_PAGE) })
+        expect(await readPublishConfig(site)).toEqual({})
+    })
+
+    it('the invalid --repo and folder errors carry the code invalid_name', async () => {
+        const { client } = fakeGitHub()
+        await expect(ensureRepository({ client, cwd: site, options: { repo: 'a b' }, log: () => {} }))
+            .rejects.toMatchObject({ code: 'invalid_name' })
+        const folder = path.join(path.dirname(site), 'My Site')
+        await fs.mkdir(folder)
+        await expect(ensureRepository({ client, cwd: folder, log: () => {} }))
+            .rejects.toMatchObject({ code: 'invalid_name' })
+    })
+})
+
+describe('renderPublishConfig', () => {
+    it('renders a new file, and is what writePublishConfig writes', async () => {
+        expect(renderPublishConfig({ repository: 'octo/site' })).toBe('repository: octo/site\n')
+        const site = await fs.mkdtemp(path.join(os.tmpdir(), 'nera-repo-cfg-'))
+        try {
+            const updates = { target: 'netlify', repository: 'octo/site', netlify: { site_id: 'abc' } }
+            await writePublishConfig(updates, site)
+            expect(await fs.readFile(path.join(site, PUBLISH_CONFIG), 'utf-8')).toBe(renderPublishConfig(updates))
+        } finally {
+            await fs.rm(site, { recursive: true, force: true })
+        }
+    })
+
+    it('keeps comments, unknown keys and the nesting indent of the text it is given', () => {
+        const text = '# mine\ncustom: kept\nnetlify:\n    site_id: old # the site\n    other: x\n'
+        expect(renderPublishConfig({ netlify: { site_id: 'new' }, target: 'netlify' }, text))
+            .toBe('# mine\ncustom: kept\nnetlify:\n    site_id: new # the site\n    other: x\ntarget: netlify\n')
+    })
+
+    it('throws for a text that is no publish config and for a key it does not take', () => {
+        expect(() => renderPublishConfig({ target: 'x' }, 'a: [')).toThrow(/config.publish\.yaml is not valid YAML/)
+        expect(() => renderPublishConfig({ target: 'x' }, '- a\n')).toThrow('must be a mapping of keys to values')
+        expect(() => renderPublishConfig({ nope: 'x' })).toThrow(TypeError)
+        expect(() => renderPublishConfig({ repository: 'site' })).toThrow('"repository" must be owner/name')
     })
 })
 

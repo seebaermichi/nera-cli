@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 -   `siteFiles(projectName, { starter, variant, name, lang, lockfile, log, env, signal })` in the programmatic API: a new site as a set of files, `{ files: [{ path, content }], firstSteps }`, for a caller without a site folder, such as a hosted tool that commits through the GitHub API. The set is what `createSite(projectName, { install: false })` writes, `path` relative to the site's root with `/` on every OS and `content` a `Buffer`, plus the `package-lock.json` that `npm ci` in the deploy workflow needs (`npm install --package-lock-only --ignore-scripts --no-audit --no-fund`; `lockfile: false` leaves it out and runs no npm). The site is built in a folder under the OS temp folder that is removed before the promise settles, also after an error or an abort; nothing goes to stdout. `theme` is refused.
+-   `createRepository({ token, fetch, name, private, log })` in the programmatic API: creates the GitHub repository of a site the way `nera publish` does (`POST /user/repos` with `auto_init`, public unless `private`) and writes no file. It resolves `{ repository, owner, name, private, defaultBranch, htmlUrl, created, publishConfig }`, where `publishConfig: { path, content }` is the site's `config/publish.yaml` for the caller to commit. It takes the user's `token` (and a `fetch`), or a `client` in their place. Its errors carry a `code`: `invalid_name` (before any request), `name_taken` and `not_permitted`. Nothing goes to stdout.
+
+### Changed
+
+-   `nera publish`: when GitHub refuses to create the repository with a 403 (Nera Static is not installed on the account, or may not create repositories there), the error says so and names the install page, with GitHub's reason in it, instead of GitHub's bare answer. A rate limit's 403 stays as it was.
 
 ## [1.34.0] - 2026-12-08
 

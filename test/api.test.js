@@ -41,6 +41,7 @@ describe('the @nera-static/nera entry point', () => {
             'addPlugin',
             'basePathOf',
             'check',
+            'createRepository',
             'createSite',
             'hasErrors',
             'listCatalog',
@@ -189,6 +190,67 @@ describe('createSite', () => {
         ).rejects.toMatchObject({ name: 'AbortError' })
         await expect(fs.access(path.join(workdir, 'site'))).rejects.toThrow()
         expect(stdout).not.toHaveBeenCalled()
+    })
+})
+
+describe('createRepository', () => {
+    // A fetch stand-in for api.github.com: no network, and the token is fake.
+    const fakeFetch = (status, body) => {
+        const calls = []
+        const fetch = async (url, init) => {
+            calls.push({ url, init })
+            return { ok: status < 300, status, statusText: '', text: async () => JSON.stringify(body) }
+        }
+        return { fetch, calls }
+    }
+    const repo = {
+        name: 'site',
+        full_name: 'octo/site',
+        owner: { login: 'octo' },
+        private: false,
+        default_branch: 'main',
+        html_url: 'https://github.com/octo/site',
+    }
+
+    it('creates the repository with a token, writing nothing to stdout or disk, its log on stderr', async () => {
+        vi.spyOn(process, 'cwd').mockReturnValue(workdir)
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+        const { fetch, calls } = fakeFetch(201, repo)
+        const result = await api.createRepository({ token: 'ghu_fake', fetch, name: 'site' })
+
+        expect(calls.map(({ url, init }) => `${init.method} ${url}`)).toEqual(['POST https://api.github.com/user/repos'])
+        expect(JSON.parse(calls[0].init.body)).toEqual({ name: 'site', private: false, auto_init: true })
+        expect(result).toEqual({
+            repository: 'octo/site',
+            owner: 'octo',
+            name: 'site',
+            private: false,
+            defaultBranch: 'main',
+            htmlUrl: 'https://github.com/octo/site',
+            created: true,
+            publishConfig: { path: 'config/publish.yaml', content: 'repository: octo/site\n' },
+        })
+        const logged = stderr.mock.calls.map(([chunk]) => chunk).join('')
+        expect(logged).toContain('Creating the public repository site on GitHub…')
+        expect(logged).not.toContain('--private')
+        expect(logged).not.toContain('ghu_fake')
+        expect(stdout).not.toHaveBeenCalled()
+        expect(await fs.readdir(workdir)).toEqual([])
+    })
+
+    it('sends every line to an injected log instead, and rejects with a code', async () => {
+        const stderr = vi.spyOn(process.stderr, 'write')
+        const lines = []
+        const log = (line) => lines.push(line)
+        const { fetch } = fakeFetch(403, { message: 'Resource not accessible by integration' })
+        await expect(api.createRepository({ token: 'ghu_fake', fetch, name: 'site', private: true, log }))
+            .rejects.toMatchObject({ code: 'not_permitted' })
+        await expect(api.createRepository({ token: 'ghu_fake', fetch, name: 'a b', log }))
+            .rejects.toMatchObject({ code: 'invalid_name' })
+        expect(lines[0]).toBe('Creating the private repository site on GitHub…')
+        expect(lines).toHaveLength(2)
+        expect(stdout).not.toHaveBeenCalled()
+        expect(stderr).not.toHaveBeenCalled()
     })
 })
 
