@@ -65,15 +65,17 @@ export function starterSource(spec) {
     return { kind: 'npm', spec: `@nera-static/starter-${spec}` }
 }
 
-const downloadError = (spec, npmSpec, err) => {
+// The advice a failed `npm pack` of a starter ends with.
+const STARTER_RETRY =
+    'Check the starter name for typos and your network connection, then run `nera new` again.'
+
+const downloadError = (label, npmSpec, err, retry) => {
     const said = String(err?.stderr ?? '')
         .split('\n')
         .find((l) => /^npm (error|ERR!) /.test(l) && !/ (code|errno) |A complete log/.test(l))
     return new Error(
-        `Could not download the starter "${spec}" (npm pack ${npmSpec} failed` +
-            `${said ? `: ${said.replace(/^npm (error|ERR!)\s*/, '')}` : ''}). ` +
-            'Check the starter name for typos and your network connection, ' +
-            'then run `nera new` again.',
+        `Could not download ${label} (npm pack ${npmSpec} failed` +
+            `${said ? `: ${said.replace(/^npm (error|ERR!)\s*/, '')}` : ''}). ${retry}`,
     )
 }
 
@@ -85,6 +87,10 @@ const defaultExec = (cmd, args, options) =>
 
 // Download a package or GitHub starter into a temp folder: `npm pack` (with
 // --ignore-scripts, so a git dependency's `prepare` never runs) and `tar`.
+// `label` names what is downloaded in the log line and the error (default
+// `the starter "<spec>"`), `retry` is the advice the error ends with, and
+// `tmpdir` (default os.tmpdir()) the folder the temp folder is made in, so
+// pluginFiles can fetch a plugin's tarball the same way.
 // npm tarballs unpack to `package/`. tar runs inside the pack folder with
 // relative paths only: a Git-for-Windows GNU tar reads the `C:` of an absolute
 // Windows path as a remote host. Both children get `env` and `signal`. The
@@ -93,11 +99,20 @@ const defaultExec = (cmd, args, options) =>
 // `log`; `exec` is injectable for tests.
 export async function packStarter(
     npmSpec,
-    { spec = npmSpec, log = console.log, exec = defaultExec, env = process.env, signal } = {},
+    {
+        spec = npmSpec,
+        label = `the starter "${spec}"`,
+        retry = STARTER_RETRY,
+        log = console.log,
+        exec = defaultExec,
+        env = process.env,
+        signal,
+        tmpdir = os.tmpdir(),
+    } = {},
 ) {
     signal?.throwIfAborted()
-    log(`📦 Downloading the starter "${spec}"...`)
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'nera-starter-'))
+    log(`📦 Downloading ${label}...`)
+    const tmp = await fs.mkdtemp(path.join(tmpdir, 'nera-starter-'))
     const cleanup = () => fs.rm(tmp, { recursive: true, force: true })
     try {
         const packDir = path.join(tmp, 'pack')
@@ -113,10 +128,10 @@ export async function packStarter(
             )
         } catch (err) {
             signal?.throwIfAborted()
-            throw downloadError(spec, npmSpec, err)
+            throw downloadError(label, npmSpec, err, retry)
         }
         const tarball = (await fs.readdir(packDir)).find((n) => n.endsWith('.tgz'))
-        if (!tarball) throw downloadError(spec, npmSpec)
+        if (!tarball) throw downloadError(label, npmSpec, undefined, retry)
         await exec('tar', ['-xzf', tarball, '-C', `../${outName}`], {
             cwd: packDir,
             stdio: 'pipe',

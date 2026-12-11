@@ -2,12 +2,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { resolveSiteModel } from '@nera-static/core'
 import { pluginPackage } from '@nera-static/plugin-utils/packages'
-import { isInside } from '@nera-static/plugin-utils/urls'
 import { classifyProject } from './commands/update.js'
 import { runNpmAsync, spawnChild } from './npm.js'
-
-// The `bin` entry a plugin ships its template publishing under.
-const TEMPLATE_SCRIPT = 'publish-template.js'
+import { defaultConfigSource, templateBin } from './package-reader.js'
 
 // Only a thin site (one that depends on @nera-static/nera) takes a plugin:
 // in any other folder `npm install` would create or change a package.json
@@ -37,21 +34,6 @@ async function assertThinSite(cwd) {
     }
 }
 
-// The real path of `relative` inside the package `packageDir`, or null when
-// it does not exist. `outside` is true when it leads out of the package (a
-// `..` or a symbolic link), which a caller must never use.
-async function resolveInPackage(packageDir, relative) {
-    let real
-    try {
-        real = await fs.realpath(path.resolve(packageDir, relative))
-    } catch (err) {
-        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null
-        throw err
-    }
-    const outside = !isInside(await fs.realpath(packageDir), real, { self: false })
-    return { real, outside }
-}
-
 // Copy the package's `config/<name>.yaml` into the site's config folder
 // unless the site has one already. COPYFILE_EXCL makes "already there" the
 // file system's call, so an existing file is never opened for writing.
@@ -59,11 +41,11 @@ async function copyDefaultConfig(cwd, packageDir, name) {
     const { folders } = resolveSiteModel({ cwd })
     const target = path.resolve(cwd, folders.config, `${name}.yaml`)
     const file = path.relative(cwd, target).split(path.sep).join('/')
-    const source = await resolveInPackage(packageDir, path.join('config', `${name}.yaml`))
-    if (!source || source.outside) return { file, status: 'none' }
+    const source = await defaultConfigSource(packageDir, name)
+    if (!source) return { file, status: 'none' }
     await fs.mkdir(path.dirname(target), { recursive: true })
     try {
-        await fs.copyFile(source.real, target, fs.constants.COPYFILE_EXCL)
+        await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL)
         return { file, status: 'copied' }
     } catch (err) {
         if (err.code === 'EEXIST') return { file, status: 'kept' }
@@ -71,23 +53,14 @@ async function copyDefaultConfig(cwd, packageDir, name) {
     }
 }
 
-// The package's template publishing script — the `bin` entry whose file is
-// `publish-template.js` — as a real path inside the package, or null.
+// The package's template publishing script as a real path inside the
+// package, or null; one that leads out of the package is refused unrun.
 async function templateScript(packageDir, pkg) {
-    let manifest
-    try {
-        manifest = JSON.parse(await fs.readFile(path.join(packageDir, 'package.json'), 'utf-8'))
-    } catch {
-        return null
-    }
-    const bins = typeof manifest.bin === 'string' ? [manifest.bin] : Object.values(manifest.bin ?? {})
-    const bin = bins.find((entry) => typeof entry === 'string' && path.basename(entry) === TEMPLATE_SCRIPT)
-    if (!bin) return null
-    const script = await resolveInPackage(packageDir, bin)
+    const script = await templateBin(packageDir)
     if (!script) return null
     if (script.outside) {
         throw new Error(
-            `${pkg} is installed, but its template script "${bin}" lies outside the package; ` +
+            `${pkg} is installed, but its template script "${script.bin}" lies outside the package; ` +
                 'it was not run.',
         )
     }

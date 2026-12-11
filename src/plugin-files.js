@@ -1,9 +1,31 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import semver from 'semver'
+import { resolveSiteModel } from '@nera-static/core'
+import { resolveViewsDir } from '@nera-static/plugin-utils'
 import { pluginPackage } from '@nera-static/plugin-utils/packages'
 import { classifyProject } from './commands/update.js'
+import { runNpmAsync, spawnChild } from './npm.js'
+import { defaultConfigSource, packageTemplates, readTemplate, templateBin } from './package-reader.js'
+import { packStarter } from './starter.js'
 
 const MANIFEST = 'package.json'
 const LOCKFILE = 'package-lock.json'
+const APP_CONFIG = 'config/app.yaml'
+
+// Add the package to package.json and the lockfile as `npm install <pkg>`
+// does, without installing anything: no package script runs, and npm's audit
+// and funding requests are left out.
+const LOCKFILE_ARGS = ['--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']
+
+// Both streams piped, stdin closed: npm writes nothing to this process's
+// stdout or stderr and cannot wait for an answer, and a failure rejects with
+// what npm printed (spawnChild puts stderr into the error's message).
+const STDIO_PIPED = ['ignore', 'pipe', 'pipe']
+
+// How a failed download ends for a library call: there is no command to run.
+const RETRY_PLUGIN_FILES = 'Check your network connection, then call pluginFiles again.'
 
 // The one registry the npm step may reach: a site whose dependencies come
 // from anywhere else (git, a URL, a folder) is refused before npm runs, so
@@ -125,11 +147,18 @@ function isSitePath(file) {
         && file.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..')
 }
 
-// `read(file)` parsed as JSON; a parse error names the file.
-async function readJson(read, file) {
+// `read(file)` as bytes, whether it gives a string or a Buffer.
+async function readBytes(read, file) {
     const text = await read(file)
+    return Buffer.isBuffer(text) ? text : Buffer.from(String(text))
+}
+
+// `read(file)` as `{ bytes, value }`, its bytes and their JSON; a parse
+// error names the file.
+async function readJson(read, file) {
+    const bytes = await readBytes(read, file)
     try {
-        return JSON.parse(String(text))
+        return { bytes, value: JSON.parse(bytes.toString('utf-8')) }
     } catch (err) {
         throw new Error(`The site's ${file} is not valid JSON: ${err.message}`, { cause: err })
     }
@@ -138,8 +167,9 @@ async function readJson(read, file) {
 // Every check pluginFiles makes before a working folder or npm exists: the
 // spec names an official plugin, `paths` and `read` are usable, the site is
 // a thin Nera site, and its package.json and lockfile take every package
-// from the registry. Returns `{ name, pkg, manifest, lock }` (`lock` null
-// when the site has no lockfile).
+// from the registry. Returns `{ name, pkg, present, manifest, lock }`:
+// `present` the set of `paths`, `manifest` and `lock` the files' bytes
+// (`lock` null when the site has no lockfile).
 async function checkRequest(spec, { paths, read }) {
     const { name, pkg } = pluginPackage(spec)
     if (!Array.isArray(paths)) {
@@ -157,7 +187,8 @@ async function checkRequest(spec, { paths, read }) {
     }
 
     const present = new Set(paths)
-    const manifest = present.has(MANIFEST) ? await readJson(read, MANIFEST) : null
+    const manifestFile = present.has(MANIFEST) ? await readJson(read, MANIFEST) : null
+    const manifest = manifestFile?.value ?? null
     const exists = (file) => present.has(file)
     const kind = manifest ? classifyProject(manifest, undefined, { exists }) : 'unknown'
     if (kind === 'legacy') {
@@ -184,11 +215,112 @@ async function checkRequest(spec, { paths, read }) {
     }
 
     const lock = present.has(LOCKFILE) ? await readJson(read, LOCKFILE) : null
-    const entry = lock && nonRegistryLockEntry(lock)
+    const entry = lock && nonRegistryLockEntry(lock.value)
     if (entry) {
         throw new Error(`In the site's ${LOCKFILE}, ${entry}, not ${REGISTRY}. ${REGISTRY_ONLY}`)
     }
-    return { name, pkg, manifest, lock }
+    return { name, pkg, present, manifest: manifestFile.bytes, lock: lock?.bytes ?? null }
+}
+
+// Write `bytes` to `file` below `dir`, creating its folder.
+async function writeInto(dir, file, bytes) {
+    const target = path.join(dir, ...file.split('/'))
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, bytes)
+}
+
+// The site as a skeleton in `dir` (D4): every folder `paths` implies, and of
+// the files only package.json, the lockfile and config/app.yaml, which is
+// all resolveSiteModel and resolveViewsDir read. So the site's config folder
+// and views folder are found by their own rules, not a copy of them.
+async function mirrorSkeleton(dir, { present, manifest, lock, appConfig }) {
+    for (const file of present) {
+        await fs.mkdir(path.join(dir, ...file.split('/').slice(0, -1)), { recursive: true })
+    }
+    await writeInto(dir, MANIFEST, manifest)
+    if (lock) await writeInto(dir, LOCKFILE, lock)
+    if (appConfig) await writeInto(dir, APP_CONFIG, appConfig)
+}
+
+// `target` (absolute, below the skeleton `dir`) as a site path, or an error
+// naming `what` when the site's config sends it out of the site.
+function sitePathOf(dir, target, what) {
+    const file = path.relative(dir, target).split(path.sep).join('/')
+    if (!isSitePath(file)) {
+        throw new Error(`The site's ${what} lies outside the site (${APP_CONFIG}); pluginFiles writes nothing there.`)
+    }
+    return file
+}
+
+// `npm install <pkg> --package-lock-only` in a folder that holds only the
+// site's package.json and lockfile (D2, D3: no .npmrc, no other file of the
+// site). Returns the new `{ manifest, lock, version }`: both files' bytes and
+// the version npm resolved. An abort rejects with `signal.reason`.
+async function resolvePlugin(dir, pkg, { manifest, lock }, { log, env, signal, execNpm }) {
+    await writeInto(dir, MANIFEST, manifest)
+    if (lock) await writeInto(dir, LOCKFILE, lock)
+    log(`📦 Resolving ${pkg} for ${MANIFEST} and ${LOCKFILE}...`)
+    try {
+        await execNpm(['install', pkg, ...LOCKFILE_ARGS], { cwd: dir, stdio: STDIO_PIPED, env, signal })
+    } catch (err) {
+        if (signal?.aborted) throw signal.reason
+        throw new Error(`Resolving ${pkg} failed: ${err?.message ?? err}`, { cause: err })
+    }
+    signal?.throwIfAborted()
+    let newLock
+    try {
+        newLock = await fs.readFile(path.join(dir, LOCKFILE))
+    } catch {
+        throw new Error(
+            `npm wrote no ${LOCKFILE} (\`npm install ${pkg} ${LOCKFILE_ARGS.join(' ')}\`). ` +
+                'Check that `package-lock` is not switched off in the npm configuration.',
+        )
+    }
+    const version = JSON.parse(newLock.toString('utf-8')).packages?.[`node_modules/${pkg}`]?.version
+    if (!semver.valid(version)) {
+        throw new Error(`npm resolved no version of ${pkg} into the site's ${LOCKFILE}.`)
+    }
+    return { manifest: await fs.readFile(path.join(dir, MANIFEST)), lock: newLock, version }
+}
+
+// The package's default config for the site (D1): `{ file, status, content }`,
+// `copied` with the package's bytes when the site has no such file, `kept`
+// when it has one, `none` when the package ships none. The file lies in the
+// site's config folder (resolveSiteModel over the skeleton), as `nera add`'s.
+async function configChange(siteDir, packageDir, name, present) {
+    const { folders } = resolveSiteModel({ cwd: siteDir })
+    const target = path.resolve(siteDir, folders.config, `${name}.yaml`)
+    const file = sitePathOf(siteDir, target, 'config folder')
+    const source = await defaultConfigSource(packageDir, name)
+    if (!source) return { file, status: 'none' }
+    if (present.has(file)) return { file, status: 'kept' }
+    return { file, status: 'copied', content: await fs.readFile(source) }
+}
+
+// The templates the package's `publish-template.js` bin would publish (D5),
+// without running it: `{ status, files }`, `none` without such a bin, `kept`
+// when the site's `<views>/vendor/plugin-<name>/` exists (the bin skips it),
+// else `published` with every `.pug` of the package's `views/` below it.
+async function templateChanges(siteDir, packageDir, name, pkg, present) {
+    const script = await templateBin(packageDir)
+    if (!script) return { status: 'none', files: [] }
+    if (script.outside) {
+        throw new Error(
+            `${pkg}'s template script "${script.bin}" lies outside the package; ` +
+                'pluginFiles reads none of its templates.',
+        )
+    }
+    const vendor = sitePathOf(
+        siteDir,
+        path.join(resolveViewsDir(siteDir), 'vendor', `plugin-${name}`),
+        'views folder',
+    )
+    if ([...present].some((file) => file.startsWith(`${vendor}/`))) return { status: 'kept', files: [] }
+    const files = []
+    for (const template of await packageTemplates(packageDir, pkg)) {
+        files.push({ path: `${vendor}/${template}`, content: await readTemplate(packageDir, template) })
+    }
+    return { status: 'published', files }
 }
 
 // The file changes `nera add <spec>` would make to a site, for a caller that
@@ -201,7 +333,74 @@ async function checkRequest(spec, { paths, read }) {
 // no official plugin, a site that is not thin, and a site whose package.json
 // or lockfile takes a package from anywhere but the npm registry (git, URLs,
 // `file:`, `link:`, workspaces).
+//
+// Then, in a working folder under `tmpdir` that is removed on every way out
+// (result, error, abort): `npm install <pkg> --package-lock-only
+// --ignore-scripts` next to a copy of the site's package.json and lockfile
+// (D2, D3), `npm pack --ignore-scripts` of the resolved version and `tar`
+// (packStarter), and the package's default config and templates read the way
+// `nera add` reads them (package-reader.js), into a skeleton of the site
+// (D4). No package code runs. Progress lines go to `log` (default
+// console.log), npm's and tar's output nowhere; `env` reaches every child,
+// `signal` kills the running one and rejects with `signal.reason`.
+//
+// Returns `{ plugin, version, config: { file, status }, templates, files }`:
+// the package and the version npm resolved, the site's config file with
+// `copied | kept | none`, `published | kept | none`, and the files that are
+// new or change as `{ path, content }` (`content` a Buffer): package.json and
+// package-lock.json when npm changed them, the config when copied, then the
+// templates in walkFiles' order. `execNpm(args, options)` and `tmpdir`
+// (default os.tmpdir()) are for tests.
 export async function pluginFiles(spec, options = {}) {
-    const { pkg } = await checkRequest(spec, options)
-    return { plugin: pkg }
+    const {
+        log = console.log,
+        env = process.env,
+        signal,
+        execNpm = runNpmAsync,
+        tmpdir = os.tmpdir(),
+    } = options
+    const request = await checkRequest(spec, options)
+    const { name, pkg, present } = request
+    const appConfig = present.has(APP_CONFIG) ? await readBytes(options.read, APP_CONFIG) : null
+    signal?.throwIfAborted()
+
+    const workDir = await fs.mkdtemp(path.join(tmpdir, 'nera-plugin-files-'))
+    try {
+        const siteDir = path.join(workDir, 'site')
+        await mirrorSkeleton(siteDir, { ...request, appConfig })
+        const resolved = await resolvePlugin(path.join(workDir, 'npm'), pkg, request, { log, env, signal, execNpm })
+
+        const { dir: packageDir } = await packStarter(`${pkg}@${resolved.version}`, {
+            label: `${pkg}@${resolved.version}`,
+            retry: RETRY_PLUGIN_FILES,
+            log,
+            exec: (cmd, args, execOptions) =>
+                cmd === 'npm' ? execNpm(args, execOptions) : spawnChild(cmd, args, execOptions),
+            env,
+            signal,
+            tmpdir: workDir,
+        })
+
+        const config = await configChange(siteDir, packageDir, name, present)
+        const templates = await templateChanges(siteDir, packageDir, name, pkg, present)
+        signal?.throwIfAborted()
+
+        const files = []
+        if (!resolved.manifest.equals(request.manifest)) files.push({ path: MANIFEST, content: resolved.manifest })
+        if (!request.lock || !resolved.lock.equals(request.lock)) {
+            files.push({ path: LOCKFILE, content: resolved.lock })
+        }
+        if (config.status === 'copied') files.push({ path: config.file, content: config.content })
+        files.push(...templates.files)
+
+        return {
+            plugin: pkg,
+            version: resolved.version,
+            config: { file: config.file, status: config.status },
+            templates: templates.status,
+            files,
+        }
+    } finally {
+        await fs.rm(workDir, { recursive: true, force: true })
+    }
 }
