@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.35.0] - 2026-12-11
+
+### Added
+
+-   `siteFiles(projectName, { starter, variant, name, lang, lockfile, log, env, signal })` in the programmatic API: a new site as a set of files, `{ files: [{ path, content }], firstSteps }`, for a caller without a site folder, such as a hosted tool that commits through the GitHub API. The set is what `createSite(projectName, { install: false })` writes, `path` relative to the site's root with `/` on every OS and `content` a `Buffer`, plus the `package-lock.json` that `npm ci` in the deploy workflow needs (`npm install --package-lock-only --ignore-scripts --no-audit --no-fund`; `lockfile: false` leaves it out and runs no npm). The site is built in a folder under the OS temp folder that is removed before the promise settles, also after an error or an abort; nothing goes to stdout. `theme` is refused.
+
 ## [1.34.0] - 2026-12-08
 
 ### Added

@@ -1,6 +1,7 @@
 // The public API of @nera-static/nera, for programs that drive Nera without
 // spawning the `nera` bin, such as @nera-static/mcp. It covers the catalogs,
-// site creation and the two validator passes; build, dev, serve and publish
+// site creation (as a folder, createSite, or as a set of files, siteFiles)
+// and the two validator passes; build, dev, serve and publish
 // stay `nera` child processes, because the engine and every plugin read
 // process.cwd() and log to stdout. The one piece of publish in the API is its
 // deploy workflow, text and path (and the base_path rule that goes with it),
@@ -12,6 +13,7 @@
 // dependencies (vite, chokidar) are not loaded by this module.
 import { validateSite, validateOutput } from '@nera-static/validate'
 import { createSite as createSiteWithOptions } from './scaffold.js'
+import { siteFiles as siteFilesWithOptions } from './site-files.js'
 import { addPlugin as addPluginWithOptions } from './plugin.js'
 import { STDIO_OFF_STDOUT } from './npm.js'
 import { createRegistry } from './publish/targets.js'
@@ -84,6 +86,52 @@ export function createSite(projectName, options = {}) {
     return createSiteWithOptions(projectName, {
         ...options,
         stdio: options.stdio ?? STDIO_OFF_STDOUT,
+        log: options.log ?? logToStderr,
+    })
+}
+
+/**
+ * A new Nera site as a set of files, for a caller that has no site folder:
+ * a hosted tool that commits the files through an API. The set is what
+ * `createSite(projectName, { install: false })` writes — the merged
+ * `package.json`, `AGENTS.md`, `CLAUDE.md`, both skill folders, `.gitignore`,
+ * the starter's pages, config, theme and assets — plus, by default, the
+ * `package-lock.json` that `npm ci` in the deploy workflow needs.
+ *
+ * The site is built in a folder of its own under the OS temp folder, which
+ * is removed before the promise settles, also after an error or an abort;
+ * nothing else is written to disk. With `lockfile`, npm resolves the
+ * dependencies from the registry (`npm install --package-lock-only
+ * --ignore-scripts --no-audit --no-fund`): nothing is installed and no
+ * package script runs. npm's output is not shown; when it fails, the
+ * rejection's message carries what npm printed.
+ *
+ * @param {string} projectName the site's package name, checked by
+ *     `validateProjectName` (`.` is refused: there is no folder to take a
+ *     name from)
+ * @param {{ starter?: string, variant?: string, name?: string, lang?: string,
+ *     lockfile?: boolean, log?: (line: string) => void,
+ *     env?: NodeJS.ProcessEnv, signal?: AbortSignal }} [options]
+ *     `starter`, `variant`, `name` and `lang` as for `createSite` (a starter
+ *     with variants gives its `default` without `variant`; a local starter
+ *     path is relative to `process.cwd()` and read from this machine, so a
+ *     hosted caller checks a `starter` it got from a user before passing it
+ *     on); `theme` is refused, because a
+ *     theme's `latest` placeholder is only replaced by a real install;
+ *     `lockfile` (default true) adds `package-lock.json`, and needs npm 10.9
+ *     or later and the registry; `log` receives every progress line (default:
+ *     stderr); `env` (default process.env) is the environment of every child
+ *     (`npm --version`, `npm pack`, `tar`, `npm install`); `signal` kills the
+ *     running child and rejects with `signal.reason`.
+ * @returns {Promise<{ files: Array<{ path: string, content: Buffer }>,
+ *     firstSteps: string|null }>} every file of the site, `path` relative to
+ *     its root with `/` on every OS and `content` its bytes (encode as the
+ *     destination needs, e.g. `content.toString('base64')`), in a stable
+ *     order; and the `## First steps` section of the starter's README
+ */
+export function siteFiles(projectName, options = {}) {
+    return siteFilesWithOptions(projectName, {
+        ...options,
         log: options.log ?? logToStderr,
     })
 }

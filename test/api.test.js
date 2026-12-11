@@ -46,6 +46,7 @@ describe('the @nera-static/nera entry point', () => {
             'listCatalog',
             'listStarters',
             'renderDeployWorkflow',
+            'siteFiles',
             'validate',
             'validateProjectName',
         ])
