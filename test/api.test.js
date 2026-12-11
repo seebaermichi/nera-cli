@@ -48,6 +48,7 @@ describe('the @nera-static/nera entry point', () => {
             'hasErrors',
             'listCatalog',
             'listStarters',
+            'pluginFiles',
             'renderDeployWorkflow',
             'siteFiles',
             'validate',
@@ -350,6 +351,57 @@ describe('addPlugin', () => {
         const lines = []
         await api.addPlugin('x', { cwd: site, runNpm, runNode: async () => '', log: (line) => lines.push(line) })
         expect(lines).toContain('✅ Added @nera-static/plugin-x')
+        expect(stdout).not.toHaveBeenCalled()
+        expect(stderr).not.toHaveBeenCalled()
+    })
+})
+
+describe('pluginFiles', () => {
+    // A fake npm: `install` adds the plugin to package.json and the lockfile
+    // in its cwd, `pack` writes a tarball of a plugin with a default config.
+    const execNpm = vi.fn(async (args, { cwd }) => {
+        if (args[0] === 'install') {
+            const manifest = JSON.parse(await fs.readFile(path.join(cwd, 'package.json'), 'utf-8'))
+            manifest.dependencies = { '@nera-static/plugin-x': '^1.0.0' }
+            await fs.writeFile(path.join(cwd, 'package.json'), JSON.stringify(manifest))
+            await fs.writeFile(
+                path.join(cwd, 'package-lock.json'),
+                JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@nera-static/plugin-x': { version: '1.0.0' } } }),
+            )
+            return ''
+        }
+        const source = path.join(workdir, 'source')
+        await fs.mkdir(path.join(source, 'package', 'config'), { recursive: true })
+        await fs.writeFile(path.join(source, 'package', 'package.json'), '{"name":"@nera-static/plugin-x"}')
+        await fs.writeFile(path.join(source, 'package', 'config', 'x.yaml'), 'enabled: true\n')
+        const dest = args[args.indexOf('--pack-destination') + 1]
+        execFileSync('tar', ['-czf', path.join(dest, 'x.tgz'), 'package'], { cwd: source, stdio: 'ignore' })
+        await fs.rm(source, { recursive: true })
+        return ''
+    })
+    const files = { 'package.json': JSON.stringify({ name: 'site', devDependencies: { '@nera-static/nera': '^1.35.0' } }) }
+    const site = { paths: Object.keys(files), read: (file) => files[file] }
+
+    it('returns the file changes without writing to stdout or disk, its log on stderr', async () => {
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+        const result = await api.pluginFiles('x', { ...site, execNpm, tmpdir: workdir })
+        expect(result).toMatchObject({
+            plugin: '@nera-static/plugin-x',
+            version: '1.0.0',
+            config: { file: 'config/x.yaml', status: 'copied' },
+            templates: 'none',
+        })
+        expect(result.files.map((file) => file.path)).toEqual(['package.json', 'package-lock.json', 'config/x.yaml'])
+        expect(stderr.mock.calls.map(([chunk]) => chunk).join('')).toContain('Resolving @nera-static/plugin-x')
+        expect(stdout).not.toHaveBeenCalled()
+        expect(await fs.readdir(workdir)).toEqual([])
+    })
+
+    it('sends every line to an injected log instead', async () => {
+        const stderr = vi.spyOn(process.stderr, 'write')
+        const lines = []
+        await api.pluginFiles('x', { ...site, execNpm, tmpdir: workdir, log: (line) => lines.push(line) })
+        expect(lines.some((line) => line.includes('Resolving @nera-static/plugin-x'))).toBe(true)
         expect(stdout).not.toHaveBeenCalled()
         expect(stderr).not.toHaveBeenCalled()
     })

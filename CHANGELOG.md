@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.36.0] - 2026-12-11
+
+### Added
+
+-   `pluginFiles(spec, { paths, read, log, env, signal })` in the programmatic API: the file changes `nera add` (`addPlugin`) would make to a site, for a caller without a site folder, such as a hosted tool that commits through the GitHub API. The site is its file paths (`/`-separated, as GitHub's tree API lists them) and a `read(path)` that is asked only for `package.json`, `package-lock.json` and `config/app.yaml`. It resolves `{ plugin, version, config: { file, status }, templates, files }`, where `files` holds the new or changed files as `{ path, content }` (`content` a `Buffer`): `package.json` and `package-lock.json` with the plugin added, its default config unless the site has one, and its templates (every `.pug` under the package's `views/` when it ships a `publish-template.js` bin) unless the site's vendor folder exists (`templates: 'kept'`). npm resolves the plugin (`npm install <pkg> --package-lock-only --ignore-scripts --no-audit --no-fund`) and downloads it (`npm pack --ignore-scripts`) in a folder under the OS temp folder that is removed before the promise settles; nothing is installed and no package code runs. Before npm runs, it refuses a spec that is no official plugin, a folder that is no thin Nera site, and a site whose `package.json` or lockfile takes a package from anywhere but the npm registry (git, URLs, `file:`, `link:`, workspaces); npm never sees the site's `.npmrc`. Nothing goes to stdout.
+
 ## [1.35.1] - 2026-12-11
 
 ### Changed

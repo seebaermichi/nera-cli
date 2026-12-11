@@ -475,6 +475,28 @@ if (hasErrors(results)) console.error(results)
     and `signal` work as for `createSite`: the environment of both children,
     and an `AbortSignal` that kills the running child and rejects with
     `signal.reason`.
+-   `pluginFiles(spec, { paths, read, log, env, signal })` — the file changes
+    `addPlugin` would make, for a caller that has no site folder. The site is
+    `paths` (every file path, relative to its root and `/`-separated, as
+    GitHub's tree API lists them) and `read(path)` (a file's text, asked only
+    for `package.json`, `package-lock.json` and `config/app.yaml`). Resolves
+    `{ plugin, version, config: { file, status }, templates, files }`:
+    `config.status` is `copied`, `kept` or `none` as for `addPlugin`,
+    `templates` is `published`, `kept` (the site's
+    `<views>/vendor/plugin-<name>/` exists) or `none`, and `files` holds the
+    new or changed files as `[{ path, content }]` (`content` a `Buffer`):
+    `package.json` and `package-lock.json` with the plugin added, the default
+    config when copied, and every `.pug` under the package's `views/` when it
+    ships a `publish-template.js` bin. A spec that is no official plugin, a
+    folder that is no thin Nera site, and a site whose `package.json` or
+    lockfile takes a package from anywhere but `https://registry.npmjs.org/`
+    (git, URLs, `file:`, `link:`, workspaces) are refused before npm runs.
+    npm resolves the plugin into a copy of the two files
+    (`npm install <pkg> --package-lock-only --ignore-scripts --no-audit --no-fund`,
+    without the site's `.npmrc`) and downloads that version
+    (`npm pack --ignore-scripts`) in a folder under the OS temp folder that
+    is removed before the promise settles; nothing is installed, no package
+    code runs, and nothing goes to stdout.
 -   `validate({ cwd })` and `check({ cwd })` — `nera validate` and `nera check`
     for the site in `cwd`, returning the validator's records (the `results` of
     the JSON above). `check` throws when there is no build yet. `hasErrors(results)`

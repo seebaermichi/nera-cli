@@ -17,6 +17,7 @@ import { validateSite, validateOutput } from '@nera-static/validate'
 import { createSite as createSiteWithOptions } from './scaffold.js'
 import { siteFiles as siteFilesWithOptions } from './site-files.js'
 import { addPlugin as addPluginWithOptions } from './plugin.js'
+import { pluginFiles as pluginFilesWithOptions } from './plugin-files.js'
 import { STDIO_OFF_STDOUT } from './npm.js'
 import { createRegistry } from './publish/targets.js'
 import { renderWorkflow } from './publish/workflow.js'
@@ -183,6 +184,58 @@ export function addPlugin(spec, options = {}) {
     return addPluginWithOptions(spec, {
         ...options,
         stdio: options.stdio ?? STDIO_OFF_STDOUT,
+        log: options.log ?? logToStderr,
+    })
+}
+
+/**
+ * The file changes `addPlugin` (`nera add`) would make to a site, for a
+ * caller that has no site folder: a hosted tool that commits them through an
+ * API. The site is given as the list of its file paths and a reader; the
+ * result is the files that are new or change: `package.json` and
+ * `package-lock.json` with the plugin added, its default `config/<name>.yaml`
+ * when the site has none, and the templates its `publish-template.js` bin
+ * would publish (every `.pug` under the package's `views/`, into
+ * `<views>/vendor/plugin-<name>/` unless that folder exists).
+ *
+ * Every refusal comes before npm runs: a spec that is no official plugin, a
+ * site that does not depend on @nera-static/nera, and a site whose
+ * package.json or lockfile takes a package from anywhere but
+ * https://registry.npmjs.org/ (git, URLs, `file:`, `link:`, workspaces).
+ * Then, in a folder under the OS temp folder that is removed before the
+ * promise settles (also after an error or an abort), npm resolves the plugin
+ * into a copy of the site's package.json and lockfile (`npm install <pkg>
+ * --package-lock-only --ignore-scripts --no-audit --no-fund`, without the
+ * site's `.npmrc`) and downloads that version (`npm pack --ignore-scripts`,
+ * unpacked with `tar`). Nothing is installed and no package code runs: no
+ * script, no bin. Nothing else is written to disk.
+ *
+ * @param {string} spec `<name>`, `plugin-<name>` or `@nera-static/plugin-<name>`
+ * @param {{ paths: string[], read: (path: string) => string|Buffer|
+ *     Promise<string|Buffer>, log?: (line: string) => void,
+ *     env?: NodeJS.ProcessEnv, signal?: AbortSignal }} options
+ *     `paths` is every file path of the site, relative to its root and
+ *     `/`-separated, as GitHub's tree API lists them; `read(path)` returns a
+ *     file's text and is asked only for `package.json`, `package-lock.json`
+ *     and `config/app.yaml`; `log` receives every progress line (default:
+ *     stderr), npm's and tar's output is not shown (a failure's message
+ *     carries it); `env` (default process.env) is the environment of every
+ *     child; `signal` kills the running child and rejects with
+ *     `signal.reason`.
+ * @returns {Promise<{ plugin: string, version: string, config: {
+ *     file: string, status: 'copied'|'kept'|'none' },
+ *     templates: 'published'|'kept'|'none',
+ *     files: Array<{ path: string, content: Buffer }> }>} the package name
+ *     and the version npm resolved; the site-relative config file and
+ *     whether it is copied, kept (the site has one) or none (the package
+ *     ships none); whether the templates are published, kept (the site's
+ *     vendor folder exists) or none (the package has no template bin); and
+ *     the changed or new files, `path` relative to the site's root with `/`
+ *     and `content` their bytes, in a stable order
+ */
+export function pluginFiles(spec, options = {}) {
+    return pluginFilesWithOptions(spec, {
+        ...options,
         log: options.log ?? logToStderr,
     })
 }
