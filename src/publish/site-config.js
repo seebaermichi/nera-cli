@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { withLineEndingsOf } from '@nera-static/plugin-utils/text'
 import { isPlainObject } from '@nera-static/plugin-utils/values'
 import { parseDocument } from 'yaml'
 
@@ -108,14 +109,6 @@ export async function readPublishConfig(cwd = process.cwd()) {
         if (Object.keys(entries).length > 0) config[section] = entries
     }
     return config
-}
-
-// `rendered` (a YAML text as the yaml package writes it, with LF) in the line
-// endings of `text`, the file it was rendered from: CRLF when the first line
-// break of `text` is one, so a Windows checkout's file stays as it is; LF
-// otherwise, also for a text without a line break.
-export function withLineEndingsOf(text, rendered) {
-    return /\r?\n/.exec(text)?.[0] === '\r\n' ? rendered.replace(/\r?\n/g, '\r\n') : rendered
 }
 
 // `value` checked as the non-empty string `name` must be.

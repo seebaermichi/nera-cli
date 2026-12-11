@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { withLineEndingsOf } from '@nera-static/plugin-utils/text'
 import { normalizeBasePath } from '@nera-static/plugin-utils/urls'
 import { isPlainObject } from '@nera-static/plugin-utils/values'
 import { parseDocument } from 'yaml'
 import { checkDns, movedDomainNote, reportDns } from './dns.js'
 import { GitHubError, clientOf } from './github.js'
 import { PRIVATE_NOTE } from './repository.js'
-import { withLineEndingsOf } from './site-config.js'
 import { BUILD_OUTPUT } from './workflow.js'
 
 // The GitHub Pages target of `nera publish`: the site is built and deployed

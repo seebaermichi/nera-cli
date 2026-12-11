@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.35.1] - 2026-12-11
+
+### Changed
+
+-   The line endings of a rewritten `config/app.yaml`, `config/publish.yaml` and `AGENTS.md` come from one helper, `withLineEndingsOf` of `@nera-static/plugin-utils` 1.15.0 (the dependency is now `^1.15.0`). For `AGENTS.md` on `nera update`, a file that mixes both kinds is now decided by its first line break, as the config files are; a file with one kind of line ending is written as before.
+
 ## [1.35.0] - 2026-12-11
 
 ### Added

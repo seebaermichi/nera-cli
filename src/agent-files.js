@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { withLineEndingsOf } from '@nera-static/plugin-utils/text'
 
 // Start of the ownership line in AGENTS.md. Everything above the first line
 // that starts with it is Nera's and is refreshed by `nera update`; that line
@@ -30,8 +31,7 @@ async function readIfExists(file) {
 function spliceAgents(siteText, templateHead) {
     const at = markerOffset(siteText)
     if (at === -1) return null
-    const eol = siteText.slice(0, at).includes('\r\n') ? '\r\n' : '\n'
-    return templateHead.replace(/\r?\n/g, eol) + siteText.slice(at)
+    return withLineEndingsOf(siteText.slice(0, at), templateHead.replace(/\r\n/g, '\n')) + siteText.slice(at)
 }
 
 // Bring a site's AGENTS.md and CLAUDE.md in line with the scaffold template

@@ -1,6 +1,6 @@
 {
     "name": "@nera-static/nera",
-    "version": "1.35.0",
+    "version": "1.35.1",
     "description": "The Nera CLI — scaffold, build, preview and update a Nera static site with one command over the @nera-static/core engine",
     "type": "module",
     "exports": {
@@ -49,7 +49,7 @@
     },
     "dependencies": {
         "@nera-static/core": "^4.12.0",
-        "@nera-static/plugin-utils": "^1.9.0",
+        "@nera-static/plugin-utils": "^1.15.0",
         "@nera-static/validate": "^1.9.0",
         "@noble/ciphers": "^2.4.0",
         "@noble/curves": "^2.4.0",
