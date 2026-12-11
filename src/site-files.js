@@ -5,9 +5,9 @@ import { walkFiles } from '@nera-static/plugin-utils/files'
 import { runNpmAsync } from './npm.js'
 import {
     assertNpmCanInstall,
-    createSite,
     probeNpmVersion,
     validateProjectName,
+    writeSite,
 } from './scaffold.js'
 import { fetchStarter as defaultFetchStarter } from './starter.js'
 
@@ -29,12 +29,17 @@ const LOCKFILE_ARGS = [
 // what npm printed (spawnChild puts stderr into the error's message).
 const STDIO_PIPED = ['ignore', 'pipe', 'pipe']
 
-// A new site as a set of files instead of a folder: createSite, the code path
-// of `nera new`, runs in a folder of its own under the OS temp folder, the
-// tree is read back, and the folder is removed on every way out (result,
-// error, abort). So the set is createSite's by construction, and a caller
-// without a site folder (a hosted tool that commits through an API) gets the
-// same site `nera new` writes.
+// How the npm refusal ends for a library call: there is no `nera new` to run.
+const RETRY_SITE_FILES = 'call siteFiles again'
+
+// A new site as a set of files instead of a folder: createSite's code path,
+// the one of `nera new`, runs in a folder of its own under the OS temp
+// folder (writeSite: createSite without its closing lines, which name a
+// folder to `cd` into and commands to run there), the tree is read back, and
+// the folder is removed on every way out (result, error, abort). So the set
+// is createSite's by construction, and a caller without a site folder (a
+// hosted tool that commits through an API) gets the same site `nera new`
+// writes.
 //
 // Returns `{ files: [{ path, content }], firstSteps }`: `path` relative to the
 // site's root with `/` on every OS, `content` a Buffer, the files depth first
@@ -47,9 +52,9 @@ const STDIO_PIPED = ['ignore', 'pipe', 'pipe']
 // `projectName` is the package name only (`.` is refused); `starter`,
 // `variant`, `name` and `lang` are createSite's, a local starter path being
 // relative to process.cwd(). There is no `theme`: its `latest` placeholder is
-// only replaced by a real install. Every message goes to `log` (default
-// console.log); `env` reaches every child, and `signal` kills the running one
-// and rejects with `signal.reason`.
+// only replaced by a real install. Every progress line goes to `log` (default
+// console.log), none of them about a folder to work in; `env` reaches every
+// child, and `signal` kills the running one and rejects with `signal.reason`.
 //
 // `fetchStarter` and `execNpm` are createSite's injectables; `tmpdir` (default
 // os.tmpdir()) is the folder the working folder is made in. All three are for
@@ -69,7 +74,7 @@ export async function siteFiles(projectName, options = {}) {
         tmpdir = os.tmpdir(),
     } = options
 
-    // Checked before the working folder exists; createSite checks the rest
+    // Checked before the working folder exists; writeSite checks the rest
     // before it writes.
     if (options.theme !== undefined) {
         throw new Error(
@@ -79,11 +84,13 @@ export async function siteFiles(projectName, options = {}) {
     }
     validateProjectName(projectName)
     signal?.throwIfAborted()
-    if (lockfile) assertNpmCanInstall(await probeNpmVersion(execNpm, { env, signal }))
+    if (lockfile) {
+        assertNpmCanInstall(await probeNpmVersion(execNpm, { env, signal }), RETRY_SITE_FILES)
+    }
 
     const workDir = await fs.mkdtemp(path.join(tmpdir, 'nera-site-files-'))
     try {
-        const { dir, firstSteps } = await createSite(projectName, {
+        const { dir, firstSteps } = await writeSite(projectName, {
             cwd: workDir,
             install: false,
             starter,
@@ -94,7 +101,7 @@ export async function siteFiles(projectName, options = {}) {
             env,
             signal,
             execNpm,
-            // createSite resolves a local starter against its `cwd`, which
+            // writeSite resolves a local starter against its `cwd`, which
             // here is the working folder.
             fetchStarter: (spec, fetchOptions) =>
                 fetchStarter(spec, { ...fetchOptions, cwd: process.cwd() }),

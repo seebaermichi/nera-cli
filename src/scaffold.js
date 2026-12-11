@@ -336,14 +336,19 @@ export async function probeNpmVersion(execNpm = defaultExecNpm, { env = process.
     }
 }
 
+// What the npm refusal tells the user of `nera new` to do once npm is updated.
+const RETRY_NERA_NEW = 'run `nera new` again'
+
 // Throws when `version` is an npm that cannot install a site; null passes.
-export function assertNpmCanInstall(version) {
+// `retry` ends the advice ("…, then <retry>."): a caller that is not
+// `nera new` names its own way to try again.
+export function assertNpmCanInstall(version, retry = RETRY_NERA_NEW) {
     if (version === null || satisfiesFloor(version, MIN_NPM)) return
     throw new Error(
         `npm ${version} cannot install a Nera site: it crashes on vite's ` +
             'dependencies. Use Node.js 22.12 or later, which bundles npm 10.9, ' +
-            'or update npm with `npm i -g npm@10.9`, then run `nera new` ' +
-            'again. Nothing was written.',
+            `or update npm with \`npm i -g npm@10.9\`, then ${retry}. ` +
+            'Nothing was written.',
     )
 }
 
@@ -391,6 +396,27 @@ function appendToMessage(err, text) {
 // `execNpm(args, { cwd, stdio, env, signal })`, which returns stdout or a
 // promise of it, are injectable for tests.
 export async function createSite(projectName, options = {}) {
+    const { install = true, log = console.log } = options
+    const site = await writeSite(projectName, options)
+
+    // `npm run dev`, not `nera dev`: it works without a global `nera`.
+    const nextSteps = [
+        ...(isCurrentDir(projectName) ? [] : [`cd ${projectName}`]),
+        ...(install ? [] : ['npm install']),
+        'npm run dev',
+    ]
+    log('✅ Done!')
+    if (site.firstSteps) log(`\n${site.firstSteps}\n`)
+    log(`👉 Next steps:\n${nextSteps.map((l) => `  ${l}\n`).join('')}`)
+    return site
+}
+
+// createSite without its closing lines (`✅ Done!`, the first steps, `👉 Next
+// steps`), which tell the user what to do in the site's folder: for a caller
+// that hands out no folder (siteFiles). Same options, same result, and every
+// other line goes to `log` as createSite documents it. Not part of the
+// programmatic API.
+export async function writeSite(projectName, options = {}) {
     const {
         install = true,
         cwd = process.cwd(),
@@ -502,15 +528,6 @@ export async function createSite(projectName, options = {}) {
         }
     }
 
-    // `npm run dev`, not `nera dev`: it works without a global `nera`.
-    const nextSteps = [
-        ...(inPlace ? [] : [`cd ${projectName}`]),
-        ...(install ? [] : ['npm install']),
-        'npm run dev',
-    ]
-    log('✅ Done!')
-    if (firstSteps) log(`\n${firstSteps}\n`)
-    log(`👉 Next steps:\n${nextSteps.map((l) => `  ${l}\n`).join('')}`)
     return { dir: targetDir, firstSteps }
 }
 

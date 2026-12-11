@@ -40,8 +40,9 @@ export { basePathOf } from './publish/pages.js'
  * `config/app.yaml` with `base_path` saying `basePath`, as `nera publish`
  * writes it — the key set (or replaced) when there is a base path, removed
  * when it is '' (a site served from the root). `basePath` is what
- * `enablePages` resolves or `basePathOf` returns. Comments, the other keys
- * and the file's indent are kept, and a text that already means the same
+ * `enablePages` resolves or `basePathOf` returns. Comments, the other keys,
+ * the file's indent and its line endings (CRLF stays CRLF, decided by the
+ * first line break) are kept, and a text that already means the same
  * comes back unchanged (the very string, so `result === appYamlText` says
  * nothing is to be committed). Reads and writes no file. Throws an `Error`
  * naming `config/app.yaml` when the text is not valid YAML or not a mapping,
@@ -137,9 +138,11 @@ export function createSite(projectName, options = {}) {
  *     theme's `latest` placeholder is only replaced by a real install;
  *     `lockfile` (default true) adds `package-lock.json`, and needs npm 10.9
  *     or later and the registry; `log` receives every progress line (default:
- *     stderr); `env` (default process.env) is the environment of every child
- *     (`npm --version`, `npm pack`, `tar`, `npm install`); `signal` kills the
- *     running child and rejects with `signal.reason`.
+ *     stderr), without `createSite`'s closing ones about the site's folder
+ *     (`✅ Done!`, the first steps, `👉 Next steps`); `env` (default
+ *     process.env) is the environment of every child (`npm --version`,
+ *     `npm pack`, `tar`, `npm install`); `signal` kills the running child and
+ *     rejects with `signal.reason`.
  * @returns {Promise<{ files: Array<{ path: string, content: Buffer }>,
  *     firstSteps: string|null }>} every file of the site, `path` relative to
  *     its root with `/` on every OS and `content` its bytes (encode as the

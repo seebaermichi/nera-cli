@@ -110,6 +110,14 @@ export async function readPublishConfig(cwd = process.cwd()) {
     return config
 }
 
+// `rendered` (a YAML text as the yaml package writes it, with LF) in the line
+// endings of `text`, the file it was rendered from: CRLF when the first line
+// break of `text` is one, so a Windows checkout's file stays as it is; LF
+// otherwise, also for a text without a line break.
+export function withLineEndingsOf(text, rendered) {
+    return /\r?\n/.exec(text)?.[0] === '\r\n' ? rendered.replace(/\r?\n/g, '\r\n') : rendered
+}
+
 // `value` checked as the non-empty string `name` must be.
 function assertText(name, value) {
     if (typeof value !== 'string' || value === '') {
@@ -120,9 +128,10 @@ function assertText(name, value) {
 // The publish config `text` with the given keys set, as the file's new
 // content; `text` is the file as it is, '' when there is none. A section
 // (`netlify: { site_id }`) sets the keys it names and keeps its others.
-// Comments, keys the CLI does not know and the nesting indent of `text` are
-// kept. Pure: reads and writes no file. Throws when `text` is not a valid
-// publish config, or for a key or value the config does not take.
+// Comments, keys the CLI does not know, the nesting indent and the line
+// endings of `text` are kept. Pure: reads and writes no file. Throws when
+// `text` is not a valid publish config, or for a key or value the config does
+// not take.
 export function renderPublishConfig(updates, text = '') {
     const doc = parseConfig(text)
     if (doc.contents === null) doc.contents = doc.createNode({})
@@ -151,7 +160,7 @@ export function renderPublishConfig(updates, text = '') {
     }
     // A section keeps the nesting indent the user's file already has.
     const indent = /^( +)[^\s#-]/m.exec(text)?.[1].length ?? 2
-    return doc.toString({ indent })
+    return withLineEndingsOf(text, doc.toString({ indent }))
 }
 
 // Set the given keys in the site's publish config (renderPublishConfig),

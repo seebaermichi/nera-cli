@@ -210,6 +210,13 @@ describe('siteFiles', () => {
         expect(await fs.readdir(tmp)).toEqual([])
     })
 
+    it('words that refusal for a library call: no `nera new` to run again', async () => {
+        const refusal = await quiet('my-site', { execNpm: fakeNpm({ version: '10.8.2' }).execNpm })
+            .catch((err) => err.message)
+        expect(refusal).toMatch(/npm@10\.9`, then call siteFiles again\. Nothing was written\.$/)
+        expect(refusal).not.toContain('nera new')
+    })
+
     describe('leaves no folder behind', () => {
         it('after a result', async () => {
             await quiet('my-site', { execNpm: fakeNpm().execNpm })
@@ -295,10 +302,32 @@ describe('siteFiles', () => {
         const stderr = vi.spyOn(process.stderr, 'write')
         const lines = []
         await quiet('my-site', { execNpm: fakeNpm().execNpm, log: (line) => lines.push(line) })
-        expect(lines).toContain('✅ Done!')
+        expect(lines.some((line) => line.startsWith('📦 Creating a new Nera site in '))).toBe(true)
         expect(lines).toContain('📦 Resolving dependencies for package-lock.json...')
         expect(stdout).not.toHaveBeenCalled()
         expect(stderr).not.toHaveBeenCalled()
+    })
+
+    it('logs none of createSite\'s closing lines: there is no folder to work in', async () => {
+        const logged = async (run) => {
+            const lines = []
+            await run((line) => lines.push(line))
+            return lines
+        }
+        const options = { starter: 'minimal', fetchStarter: fetching(MINIMAL) }
+        const fromCreateSite = await logged((log) =>
+            createSite('my-site', { ...options, cwd: tmp, install: false, log }))
+        await fs.rm(path.join(tmp, 'my-site'), { recursive: true })
+        const fromSiteFiles = await logged((log) => quiet('my-site', { ...options, lockfile: false, log }))
+
+        // createSite ends with three lines about the folder; siteFiles logs
+        // what createSite logs before them, with its own folder's path.
+        const closing = fromCreateSite.slice(-3)
+        expect(closing[0]).toBe('✅ Done!')
+        expect(closing[1]).toContain('First steps')
+        expect(closing[2]).toBe('👉 Next steps:\n  cd my-site\n  npm install\n  npm run dev\n')
+        expect(fromSiteFiles.slice(1)).toEqual(fromCreateSite.slice(1, -3))
+        expect(fromSiteFiles.join('\n')).not.toMatch(/Done!|Next steps|First steps|npm install|npm run dev|cd my-site/)
     })
 })
 
@@ -313,7 +342,8 @@ describe('siteFiles from the @nera-static/nera entry point', () => {
         })
         expect(files.map((f) => f.path)).toEqual(expect.arrayContaining(['package.json', 'package-lock.json', 'pages/about.md']))
         expect(firstSteps).toMatch(/Edit `pages\/about\.md`/)
-        expect(stderr.mock.calls.map(([chunk]) => chunk).join('')).toContain('✅ Done!')
+        expect(stderr.mock.calls.map(([chunk]) => chunk).join(''))
+            .toContain('📦 Resolving dependencies for package-lock.json...')
         expect(stdout).not.toHaveBeenCalled()
         expect(await fs.readdir(tmp)).toEqual([])
     })

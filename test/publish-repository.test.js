@@ -574,6 +574,22 @@ describe('renderPublishConfig', () => {
             .toBe('# mine\ncustom: kept\nnetlify:\n    site_id: new # the site\n    other: x\ntarget: netlify\n')
     })
 
+    it('keeps the line endings of a CRLF text, deciding by its first line break', () => {
+        const updates = { netlify: { site_id: 'new' }, target: 'netlify' }
+        const text = '# mine\r\nrepository: octo/site\r\nnetlify:\r\n    site_id: old\r\n'
+        expect(renderPublishConfig(updates, text))
+            .toBe('# mine\r\nrepository: octo/site\r\nnetlify:\r\n    site_id: new\r\ntarget: netlify\r\n')
+        expect(renderPublishConfig({ target: 'netlify' }, 'repository: octo/site\r\ncustom: kept\n'))
+            .toBe('repository: octo/site\r\ncustom: kept\r\ntarget: netlify\r\n')
+        // LF, a single line without a break and a mixed text that starts with LF stay LF.
+        expect(renderPublishConfig({ target: 'netlify' }, 'repository: octo/site\n'))
+            .toBe('repository: octo/site\ntarget: netlify\n')
+        expect(renderPublishConfig({ target: 'netlify' }, 'repository: octo/site'))
+            .toBe('repository: octo/site\ntarget: netlify\n')
+        expect(renderPublishConfig({ target: 'netlify' }, 'repository: octo/site\ncustom: kept\r\n'))
+            .toBe('repository: octo/site\ncustom: kept\ntarget: netlify\n')
+    })
+
     it('throws for a text that is no publish config and for a key it does not take', () => {
         expect(() => renderPublishConfig({ target: 'x' }, 'a: [')).toThrow(/config.publish\.yaml is not valid YAML/)
         expect(() => renderPublishConfig({ target: 'x' }, '- a\n')).toThrow('must be a mapping of keys to values')

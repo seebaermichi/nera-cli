@@ -406,6 +406,16 @@ describe('writeBasePath', () => {
 
         await expect(writeBasePath(site, '/site')).rejects.toThrow(/^config\/app\.yaml is not valid YAML: /)
     })
+
+    it('keeps a CRLF file CRLF, setting and removing base_path', async () => {
+        const text = 'lang: en\r\n# the name\r\nname: Site\r\n'
+        await writeAppYaml(text)
+
+        await expect(writeBasePath(site, '/site')).resolves.toBe(true)
+        expect(await appYaml()).toBe(`${text}base_path: /site\r\n`)
+        await expect(writeBasePath(site, '')).resolves.toBe(true)
+        expect(await appYaml()).toBe(text)
+    })
 })
 
 describe('appConfigWithBasePath', () => {
@@ -428,6 +438,24 @@ describe('appConfigWithBasePath', () => {
         ['a base_path core reads as the same', 'base_path:   "site/"   # quoted\nlang: en\n', '/site'],
     ])('returns the text itself when nothing changes: %s', (_, text, basePath) => {
         expect(appConfigWithBasePath(text, basePath)).toBe(text)
+    })
+
+    it('keeps the line endings of a CRLF text, block scalars included', () => {
+        const text = 'lang: en\r\ndescription: |\r\n  one\r\n  two\r\nbase_path: /old\r\n'
+        expect(appConfigWithBasePath(text, '/site'))
+            .toBe('lang: en\r\ndescription: |\r\n  one\r\n  two\r\nbase_path: /site\r\n')
+        expect(appConfigWithBasePath(text, '')).toBe('lang: en\r\ndescription: |\r\n  one\r\n  two\r\n')
+    })
+
+    it.each([
+        ['an LF text', 'lang: en\nname: Site\n', 'lang: en\nname: Site\nbase_path: /site\n'],
+        ['a text without a final newline', 'lang: en\nname: Site', 'lang: en\nname: Site\nbase_path: /site\n'],
+        ['a one-line text without a line break', 'lang: en', 'lang: en\nbase_path: /site\n'],
+        ['a CRLF text without a final newline', 'lang: en\r\nname: Site', 'lang: en\r\nname: Site\r\nbase_path: /site\r\n'],
+        ['a mixed text that starts with LF', 'lang: en\nname: Site\r\n', 'lang: en\nname: Site\nbase_path: /site\n'],
+        ['a mixed text that starts with CRLF', 'lang: en\r\nname: Site\n', 'lang: en\r\nname: Site\r\nbase_path: /site\r\n'],
+    ])('decides the line endings by the first line break: %s', (_, text, expected) => {
+        expect(appConfigWithBasePath(text, '/site')).toBe(expected)
     })
 
     it('is the text writeBasePath writes, and writes no file itself', async () => {

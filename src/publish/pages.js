@@ -6,6 +6,7 @@ import { parseDocument } from 'yaml'
 import { checkDns, movedDomainNote, reportDns } from './dns.js'
 import { GitHubError, clientOf } from './github.js'
 import { PRIVATE_NOTE } from './repository.js'
+import { withLineEndingsOf } from './site-config.js'
 import { BUILD_OUTPUT } from './workflow.js'
 
 // The GitHub Pages target of `nera publish`: the site is built and deployed
@@ -80,10 +81,11 @@ export function basePathOf(htmlUrl) {
 
 // The config/app.yaml `text` with `base_path` saying `basePath` (as
 // basePathOf gives it): set when there is one, the key removed when it is ''.
-// Returns `text` itself when it already means the same; otherwise comments
-// and the other keys are kept. Pure: reads and writes no file. Throws, naming
-// the file, when `text` is not valid YAML or not a mapping; a `basePath` that
-// is not a string is a TypeError, never a `base_path: null` in the file.
+// Returns `text` itself when it already means the same; otherwise comments,
+// the other keys and the line endings of `text` are kept. Pure: reads and
+// writes no file. Throws, naming the file, when `text` is not valid YAML or
+// not a mapping; a `basePath` that is not a string is a TypeError, never a
+// `base_path: null` in the file.
 export function appConfigWithBasePath(text, basePath) {
     if (typeof basePath !== 'string') {
         throw new TypeError('appConfigWithBasePath needs the base path as a string, as enablePages resolves it')
@@ -109,7 +111,7 @@ export function appConfigWithBasePath(text, basePath) {
     // Keep the rest of the user's file as written: its nesting indent, long
     // lines unfolded, flow collections unpadded.
     const indent = /^( +)[^\s#-]/m.exec(text)?.[1].length ?? 2
-    return doc.toString({ indent, lineWidth: 0, flowCollectionPadding: false })
+    return withLineEndingsOf(text, doc.toString({ indent, lineWidth: 0, flowCollectionPadding: false }))
 }
 
 // Make `base_path` in the site's config/app.yaml say `basePath`
