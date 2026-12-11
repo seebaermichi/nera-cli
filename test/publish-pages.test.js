@@ -9,7 +9,10 @@ import {
     APP_CONFIG,
     PAGES_A,
     PAGES_AAAA,
+    PAGES_PRIVATE_PLAN,
     basePathOf,
+    enablePages,
+    appConfigWithBasePath,
     writeBasePath,
 } from '../src/publish/pages.js'
 import { assertAdapter } from '../src/publish/targets.js'
@@ -17,7 +20,7 @@ import { GitHubError, GITHUB_API } from '../src/publish/github.js'
 import { PRIVATE_NOTE } from '../src/publish/repository.js'
 import { renderWorkflow, writeWorkflow, BUILD_JOB_ID, BUILD_STEPS, WORKFLOW_FILE } from '../src/publish/workflow.js'
 import { fakeResolver } from './helpers/fake-dns.js'
-import { fakeGitHub } from './helpers/fake-github.js'
+import { fakeGitHub, recorder } from './helpers/fake-github.js'
 
 // The GitHub Pages adapter of `nera publish` (ROADMAP-ai.md L6 step 4).
 // GitHub is a stub behind the real github.js client and DNS a stub resolver:
@@ -402,6 +405,228 @@ describe('writeBasePath', () => {
         await writeAppYaml('lang: [en\n')
 
         await expect(writeBasePath(site, '/site')).rejects.toThrow(/^config\/app\.yaml is not valid YAML: /)
+    })
+})
+
+describe('appConfigWithBasePath', () => {
+    it('sets base_path, keeping comments and the other keys', () => {
+        expect(appConfigWithBasePath(APP_YAML, '/site')).toBe(`${APP_YAML}base_path: /site\n`)
+    })
+
+    it('replaces a base_path in place, its comment kept', () => {
+        expect(appConfigWithBasePath('lang: en\nbase_path: /old # set by hand\nname: Site\n', '/site'))
+            .toBe('lang: en\nbase_path: /site # set by hand\nname: Site\n')
+    })
+
+    it('removes base_path for a site served from the root', () => {
+        expect(appConfigWithBasePath('lang: en\nbase_path: /site\nname: Site\n', '')).toBe('lang: en\nname: Site\n')
+    })
+
+    it.each([
+        ['no base_path and none wanted', APP_YAML, ''],
+        ['the same base_path', `${APP_YAML}base_path: /site\n`, '/site'],
+        ['a base_path core reads as the same', 'base_path:   "site/"   # quoted\nlang: en\n', '/site'],
+    ])('returns the text itself when nothing changes: %s', (_, text, basePath) => {
+        expect(appConfigWithBasePath(text, basePath)).toBe(text)
+    })
+
+    it('is the text writeBasePath writes, and writes no file itself', async () => {
+        const text = appConfigWithBasePath(APP_YAML, '/site')
+        expect(await appYaml()).toBe(APP_YAML)
+
+        await writeBasePath(site, '/site')
+        expect(await appYaml()).toBe(text)
+    })
+
+    it('fails, naming the file, on invalid YAML and on a text that is no mapping', () => {
+        expect(() => appConfigWithBasePath('lang: [en\n', '/site')).toThrow(/^config\/app\.yaml is not valid YAML: /)
+        expect(() => appConfigWithBasePath('- a\n- b\n', '/site')).toThrow('config/app.yaml must be a mapping of keys to values')
+        expect(() => appConfigWithBasePath('', '')).toThrow('config/app.yaml must be a mapping of keys to values')
+    })
+
+    it.each([[undefined], [null], [42]])('refuses the base path %s, which is not a string', (basePath) => {
+        expect(() => appConfigWithBasePath(APP_YAML, basePath)).toThrow(TypeError)
+        expect(() => appConfigWithBasePath(APP_YAML, basePath))
+            .toThrow('appConfigWithBasePath needs the base path as a string, as enablePages resolves it')
+    })
+})
+
+describe('writeBasePath on appConfigWithBasePath', () => {
+    it('leaves a file that already means the same untouched, byte for byte', async () => {
+        const text = 'base_path:   "site/"   # quoted\nlang: en\n'
+        await writeAppYaml(text)
+        const before = await fs.stat(path.join(site, APP_CONFIG))
+
+        await expect(writeBasePath(site, '/site')).resolves.toBe(false)
+        expect(await appYaml()).toBe(text)
+        expect((await fs.stat(path.join(site, APP_CONFIG))).mtimeMs).toBe(before.mtimeMs)
+    })
+})
+
+describe('enablePages', () => {
+    // What createRepository resolves, as far as enablePages reads it.
+    const created = (extra = {}) => ({ repository: 'octo/site', owner: 'octo', name: 'site', private: false, ...extra })
+
+    it('switches Pages on for a repository that has none, writing no file', async () => {
+        const { client, requests } = fakeGitHub({ [ENABLE]: () => [201, pagesSite()] })
+        const { log, lines } = recorder()
+
+        await expect(enablePages({ client, repository: created(), log })).resolves.toEqual({
+            htmlUrl: 'https://octo.github.io/site/',
+            basePath: '/site',
+            buildType: 'workflow',
+        })
+        expect(requests.map((r) => r.route)).toEqual([PAGES, ENABLE])
+        expect(requests[1].body).toEqual({ build_type: 'workflow' })
+        expect(lines).toEqual(['Switching on GitHub Pages for octo/site…'])
+        expect(await appYaml()).toBe(APP_YAML)
+    })
+
+    it('reuses a Pages site that is already on, with no base path for one at the root', async () => {
+        const { client, requests } = fakeGitHub({
+            [PAGES]: () => [200, pagesSite({ cname: 'example.com', html_url: 'https://example.com/' })],
+        })
+        const { log, lines } = recorder()
+
+        await expect(enablePages({ client, repository: created(), log })).resolves.toEqual({
+            htmlUrl: 'https://example.com/',
+            basePath: '',
+            buildType: 'workflow',
+        })
+        expect(requests.map((r) => r.route)).toEqual([PAGES])
+        expect(lines).toEqual(['GitHub Pages is already on for octo/site'])
+    })
+
+    it('switches a branch-deployed (legacy) Pages site to the workflow build type', async () => {
+        const { client, requests } = fakeGitHub({
+            [PAGES]: () => [200, pagesSite({ build_type: 'legacy', source: { branch: 'gh-pages', path: '/' } })],
+            [SWITCH]: () => [204],
+        })
+        const { log, lines } = recorder()
+
+        await expect(enablePages({ client, repository: created(), log })).resolves.toEqual({
+            htmlUrl: 'https://octo.github.io/site/',
+            basePath: '/site',
+            buildType: 'workflow',
+        })
+        expect(requests.map((r) => r.route)).toEqual([PAGES, SWITCH])
+        expect(requests[1].body).toEqual({ build_type: 'workflow' })
+        expect(lines).toEqual([
+            'GitHub Pages of octo/site deployed from a branch; switching it to GitHub Actions, which the Nera workflow deploys with.',
+        ])
+    })
+
+    it.each([
+        [422, 'Your current plan does not support GitHub Pages for this repository.'],
+        [403, 'Upgrade to GitHub Pro or make this repository public to enable Pages.'],
+    ])('rejects with the code pages_private_plan for GitHub\'s %i refusal of a private repository', async (status, message) => {
+        const { client } = fakeGitHub({ [ENABLE]: () => [status, { message }] })
+
+        const error = await enablePages({ client, repository: created({ private: true }), log: () => {} })
+            .catch((err) => err)
+        expect(PAGES_PRIVATE_PLAN).toBe('pages_private_plan')
+        expect(error.code).toBe(PAGES_PRIVATE_PLAN)
+        expect(error.message).toBe(
+            `GitHub Pages cannot be switched on for the private repository octo/site. ${PRIVATE_NOTE}`,
+        )
+        expect(error.cause).toBeInstanceOf(GitHubError)
+        expect(error.cause.status).toBe(status)
+    })
+
+    it('lets an unrelated error through unchanged, without a code', async () => {
+        const refusal = () => [403, { message: 'Resource not accessible by integration' }]
+        const forPrivate = await enablePages({
+            client: fakeGitHub({ [ENABLE]: refusal }).client, repository: created({ private: true }), log: () => {},
+        }).catch((err) => err)
+        expect(forPrivate).toBeInstanceOf(GitHubError)
+        expect(forPrivate.status).toBe(403)
+        expect(forPrivate.code).toBeUndefined()
+
+        // A plan message for a public repository is not the plan refusal.
+        const forPublic = await enablePages({
+            client: fakeGitHub({ [ENABLE]: () => [422, { message: 'Your current plan does not support this.' }] }).client,
+            repository: created(),
+            log: () => {},
+        }).catch((err) => err)
+        expect(forPublic).toBeInstanceOf(GitHubError)
+        expect(forPublic.code).toBeUndefined()
+
+        const lookup = await enablePages({
+            client: fakeGitHub({ [PAGES]: () => [500, { message: 'Server Error' }] }).client, repository: created(), log: () => {},
+        }).catch((err) => err)
+        expect(lookup.message).toBe('GitHub answered 500 to GET /repos/octo/site/pages: Server Error')
+    })
+
+    it('tells the cases apart by status for a client of the caller\'s own', async () => {
+        const failing = (status, message) => Object.assign(new Error(message), { status })
+        const calls = []
+        const client = {
+            get: async (route) => {
+                calls.push(`GET ${route}`)
+                throw failing(404, 'Not Found')
+            },
+            post: async (route) => {
+                calls.push(`POST ${route}`)
+                throw failing(422, 'Your current plan does not support GitHub Pages for this repository.')
+            },
+        }
+
+        await expect(enablePages({ client, repository: created({ private: true }), log: () => {} }))
+            .rejects.toMatchObject({ code: PAGES_PRIVATE_PLAN })
+        expect(calls).toEqual(['GET /repos/octo/site/pages', 'POST /repos/octo/site/pages'])
+    })
+
+    it('builds its client from a token and a fetch, the token in no line or result', async () => {
+        const { fetch, requests } = fakeGitHub({ [ENABLE]: () => [201, pagesSite()] })
+        const { log, lines } = recorder()
+        const result = await enablePages({ token: 'ghu_another_fake_token', fetch, repository: created(), log })
+
+        expect(result.htmlUrl).toBe('https://octo.github.io/site/')
+        expect(requests.map((r) => r.init.headers.Authorization)).toEqual([
+            'Bearer ghu_another_fake_token',
+            'Bearer ghu_another_fake_token',
+        ])
+        expect(JSON.stringify([result, lines])).not.toContain('ghu_another_fake_token')
+    })
+
+    it('names the repository from owner and name when `repository` is missing', async () => {
+        const { client } = fakeGitHub({ [PAGES]: () => [200, pagesSite()] })
+        const { log, lines } = recorder()
+
+        await enablePages({ client, repository: { owner: 'octo', name: 'site' }, log })
+        expect(lines).toEqual(['GitHub Pages is already on for octo/site'])
+    })
+
+    it('needs a repository with owner and name, and a client or a token, before any request', async () => {
+        const { client, requests } = fakeGitHub()
+
+        await expect(enablePages({ client, log: () => {} })).rejects.toThrow(TypeError)
+        await expect(enablePages({ client, repository: { owner: '', name: 'site' }, log: () => {} }))
+            .rejects.toThrow(TypeError)
+        await expect(enablePages({ client, repository: { name: 'site' }, log: () => {} }))
+            .rejects.toThrow('enablePages needs the repository as { owner, name, private }, as createRepository resolves it')
+        await expect(enablePages({ repository: created(), log: () => {} })).rejects.toThrow(TypeError)
+        expect(requests).toEqual([])
+    })
+
+    it('fails when GitHub reports no address for the site', async () => {
+        const { client } = fakeGitHub({ [PAGES]: () => [200, { build_type: 'workflow' }] })
+
+        await expect(enablePages({ client, repository: created(), log: () => {} }))
+            .rejects.toThrow('GitHub reported no address for the GitHub Pages site, so base_path cannot be set.')
+    })
+})
+
+describe('githubPages.setUp on enablePages', () => {
+    it('rejects with the same coded error for a private repository on a free plan', async () => {
+        const { client } = fakeGitHub({
+            [ENABLE]: () => [422, { message: 'Your current plan does not support GitHub Pages for this repository.' }],
+        })
+        const { ctx, lines } = host(client, repository({ private: true }))
+
+        await expect(githubPages.setUp(ctx)).rejects.toMatchObject({ code: PAGES_PRIVATE_PLAN })
+        expect(lines).toEqual(['Switching on GitHub Pages for octo/site…'])
+        expect(await appYaml()).toBe(APP_YAML)
     })
 })
 

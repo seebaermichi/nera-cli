@@ -5,9 +5,10 @@
 // stay `nera` child processes, because the engine and every plugin read
 // process.cwd() and log to stdout. The pieces of publish in the API are the
 // ones a tool without a site folder needs to do the same through the GitHub
-// API: creating the repository (createRepository), and the deploy workflow,
-// text and path (and the base_path rule that goes with it), so it can commit
-// the same `.github/workflows/deploy.yml` and find its runs.
+// API: creating the repository (createRepository), the deploy workflow, text
+// and path, so it can commit the same `.github/workflows/deploy.yml` and
+// find its runs, switching GitHub Pages on (enablePages), and the base_path
+// that goes with the site's address (basePathOf, appConfigWithBasePath).
 //
 // Nothing here writes to stdout or reads stdin, so a caller whose stdout is a
 // protocol channel (an MCP server over stdio) can import it as is. Heavy
@@ -20,6 +21,7 @@ import { STDIO_OFF_STDOUT } from './npm.js'
 import { createRegistry } from './publish/targets.js'
 import { renderWorkflow } from './publish/workflow.js'
 import { createRepository as createRepositoryWithOptions } from './publish/repository.js'
+import { enablePages as enablePagesWithOptions } from './publish/pages.js'
 
 export { listCatalog, CatalogError } from './catalog.js'
 export { listStarters } from './starter.js'
@@ -33,6 +35,19 @@ export { hasErrors } from '@nera-static/validate'
  * a custom domain).
  */
 export { basePathOf } from './publish/pages.js'
+/**
+ * appConfigWithBasePath(appYamlText, basePath): the text of a site's
+ * `config/app.yaml` with `base_path` saying `basePath`, as `nera publish`
+ * writes it — the key set (or replaced) when there is a base path, removed
+ * when it is '' (a site served from the root). `basePath` is what
+ * `enablePages` resolves or `basePathOf` returns. Comments, the other keys
+ * and the file's indent are kept, and a text that already means the same
+ * comes back unchanged (the very string, so `result === appYamlText` says
+ * nothing is to be committed). Reads and writes no file. Throws an `Error`
+ * naming `config/app.yaml` when the text is not valid YAML or not a mapping,
+ * and a `TypeError` when `basePath` is not a string.
+ */
+export { appConfigWithBasePath } from './publish/pages.js'
 /**
  * DEPLOY_WORKFLOW_PATH: where `nera publish` writes the deploy workflow,
  * relative to the site's root, with `/` on every OS
@@ -213,6 +228,47 @@ export function addPlugin(spec, options = {}) {
  */
 export function createRepository({ client, token, fetch, name, private: isPrivate, log = logToStderr } = {}) {
     return createRepositoryWithOptions({ client, token, fetch, name, private: isPrivate, log })
+}
+
+/**
+ * Switch GitHub Pages on for a repository, the way `nera publish` does: with
+ * the `workflow` build type, so the site is deployed by the workflow of
+ * `renderDeployWorkflow()`. A repository without Pages gets it
+ * (`POST /repos/{owner}/{name}/pages`), one whose Pages site already deploys
+ * from a workflow is left as it is, and one that deployed from a branch is
+ * switched over. Call it before the commit that puts the workflow on the
+ * default branch, so the workflow's first run finds Pages on.
+ *
+ * Nothing is written to disk and no custom domain is set. `nera publish`
+ * writes the site's `base_path` into `config/app.yaml`; here it comes back as
+ * `basePath`, for `appConfigWithBasePath` and the caller's commit.
+ *
+ * The token is as for `createRepository`, and is in no log line or error
+ * message.
+ *
+ * @param {{ client?: object, token?: string, fetch?: typeof fetch,
+ *     repository: { owner: string, name: string, private?: boolean },
+ *     log?: (line: string) => void }} options
+ *     `token` and `fetch` as for `createRepository`; or `client` in place of
+ *     both, an object with `get(path)`, `post(path, body)` and
+ *     `put(path, body)` resolving GitHub's parsed JSON and rejecting with an
+ *     error whose `status` is GitHub's HTTP status and whose `message` holds
+ *     GitHub's reasons; `repository` is what `createRepository` resolves
+ *     (`private` tells the plan refusal below apart; a missing `owner` or
+ *     `name` throws a `TypeError` before any request); `log` receives every
+ *     progress line (default: stderr).
+ * @returns {Promise<{ htmlUrl: string, basePath: string,
+ *     buildType: 'workflow' }>} `htmlUrl` is the address GitHub serves the
+ *     site at (`https://octo.github.io/site/`); `basePath` the `base_path`
+ *     such a site needs (`/site`, or '' for a site at the root).
+ * @throws {Error} with the `code` `pages_private_plan` when the repository
+ *     is private and the account's plan has no GitHub Pages for private
+ *     repositories (GitHub's error as `cause`). Any other failure rejects
+ *     with the error of the request, whose `status` is GitHub's HTTP status
+ *     (0 when GitHub could not be reached).
+ */
+export function enablePages({ client, token, fetch, repository, log = logToStderr } = {}) {
+    return enablePagesWithOptions({ client, token, fetch, repository, log })
 }
 
 /**

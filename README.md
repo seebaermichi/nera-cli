@@ -411,9 +411,10 @@ GitHub's device code. Without `--json` no event is written.
 
 ## Programmatic API
 
-A program can use the catalogs, site creation, adding a plugin, both
-validator passes and the text of `nera publish`'s deploy workflow without
-spawning `nera`:
+A program can use the catalogs, site creation (as a folder or as a set of
+files), adding a plugin, both validator passes and the pieces of
+`nera publish` a tool without a site folder needs (the repository, the deploy
+workflow, GitHub Pages) without spawning `nera`:
 
 ```js
 import { listCatalog, createSite, validate, check, hasErrors } from '@nera-static/nera'
@@ -488,9 +489,89 @@ if (hasErrors(results)) console.error(results)
     `/site` for `https://octo.github.io/site/`, `''` for a site at the root.
     `DEPLOY_WORKFLOW_PATH` is that file's path relative to the site's root,
     with `/` on every OS: the `path` the GitHub Actions API reports for its runs.
+-   `siteFiles(projectName, { starter, variant, name, lang, lockfile, log, env, signal })`
+    — a new site as a set of files, for a caller that has no site folder.
+    Resolves `{ files: [{ path, content }], firstSteps }`: what
+    `createSite(projectName, { install: false })` writes, `path` relative to
+    the site's root with `/` on every OS and `content` a `Buffer` (starters
+    ship images; encode it as the destination needs, e.g.
+    `content.toString('base64')`), in a stable order. `projectName` is the
+    site's package name (`.` is refused). `starter`, `variant`, `name` and
+    `lang` work as for `createSite`; `theme` is refused, because a theme's
+    `latest` placeholder is only replaced by a real install. `lockfile`
+    (default `true`) adds the `package-lock.json` that `npm ci` in the deploy
+    workflow needs: npm resolves the dependencies from the registry
+    (`npm install --package-lock-only --ignore-scripts --no-audit --no-fund`),
+    installs nothing and runs no package script. The site is built in a folder
+    of its own under the OS temp folder, removed before the promise settles,
+    also after an error or an abort; nothing else is written to disk and
+    nothing to stdout. A local starter path is read from this machine, so a
+    hosted caller checks a `starter` it got from a user first.
+-   `createRepository({ token, fetch, name, private, log })` — creates the
+    site's GitHub repository the way `nera publish` does (`POST /user/repos`
+    with `auto_init`, public unless `private`) and writes no file. `token` is
+    a user access token of the [Nera Static](https://github.com/apps/nera-static)
+    GitHub App, which must be installed on the account; `fetch` (default: the
+    global one) is what every request goes through, and a `client` (an object
+    whose `post(path, body)` resolves GitHub's JSON and rejects with an error
+    carrying GitHub's `status`) can stand in for both. Resolves
+    `{ repository, owner, name, private, defaultBranch, htmlUrl, created, publishConfig }`;
+    `publishConfig: { path, content }` is the site's `config/publish.yaml`,
+    for the caller to commit. Its errors carry a `code`: `invalid_name`
+    (before any request), `name_taken` and `not_permitted` (GitHub answered
+    403: the app is not installed on the account, or may not create
+    repositories there).
+-   `enablePages({ token, fetch, repository, log })` — switches GitHub Pages
+    on for the repository with the `workflow` build type, the way
+    `nera publish` does: new, left as it is when it is already on, or switched
+    over from a branch deploy. `repository` is what `createRepository`
+    resolves (`owner`, `name`, `private`); `token`, `fetch` and `client` as
+    there (the client with `get` and `put` too). Resolves
+    `{ htmlUrl, basePath, buildType }`: the address GitHub serves the site at,
+    the `base_path` a site there needs (`/site`, or `''` at the root) and
+    `'workflow'`. A private repository on a plan without Pages for private
+    repositories rejects with the `code` `pages_private_plan`. Writes no file
+    and sets no custom domain.
+    `appConfigWithBasePath(appYamlText, basePath)` returns the text of
+    `config/app.yaml` with that `base_path` set, or removed for `''`, comments
+    and the other keys kept; a text that already says so comes back unchanged.
+    It reads and writes no file.
 
-Building, `nera dev`, `nera serve` and `nera publish` are not part of the API
-(except the workflow text and path above): run the `nera` bin for those. Only `@nera-static/nera` and
+The last three are `nera new` and `nera publish` for a tool that works through
+the GitHub API alone, with no site folder, no `npm install` and no `git`:
+
+```js
+import {
+    siteFiles, createRepository, renderDeployWorkflow, enablePages,
+    appConfigWithBasePath, DEPLOY_WORKFLOW_PATH,
+} from '@nera-static/nera'
+
+const { files } = await siteFiles('my-site', { starter: 'blog' })
+const repository = await createRepository({ token, name: 'my-site' })
+const workflow = await renderDeployWorkflow()
+const { htmlUrl, basePath } = await enablePages({ token, repository })
+
+const withAddress = (file) => (file.path === 'config/app.yaml'
+    ? { ...file, content: appConfigWithBasePath(file.content.toString(), basePath) }
+    : file)
+
+const commit = [
+    ...files.map(withAddress),
+    repository.publishConfig,
+    { path: DEPLOY_WORKFLOW_PATH, content: workflow },
+]
+```
+
+The order matters: the files first (nothing exists on GitHub while a starter
+or the registry can still fail), then the repository, the workflow's text,
+Pages, and last the one commit of everything onto `repository.defaultBranch`,
+whose push starts the workflow with Pages already on and `base_path` already
+right. The commit itself is the caller's, through GitHub's Git Data API. None
+of the three writes to stdout, reads stdin or logs the token: progress lines go
+to `log` (default: stderr).
+
+Building, `nera dev`, `nera serve` and `nera publish` itself are not part of
+the API: run the `nera` bin for those. Only `@nera-static/nera` and
 `@nera-static/nera/package.json` can be imported; the bin and the `skills/`
 folder are reached by path from `package.json`'s folder.
 

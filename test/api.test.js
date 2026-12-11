@@ -39,10 +39,12 @@ describe('the @nera-static/nera entry point', () => {
             'CatalogError',
             'DEPLOY_WORKFLOW_PATH',
             'addPlugin',
+            'appConfigWithBasePath',
             'basePathOf',
             'check',
             'createRepository',
             'createSite',
+            'enablePages',
             'hasErrors',
             'listCatalog',
             'listStarters',
@@ -249,6 +251,52 @@ describe('createRepository', () => {
             .rejects.toMatchObject({ code: 'invalid_name' })
         expect(lines[0]).toBe('Creating the private repository site on GitHub…')
         expect(lines).toHaveLength(2)
+        expect(stdout).not.toHaveBeenCalled()
+        expect(stderr).not.toHaveBeenCalled()
+    })
+})
+
+describe('enablePages and appConfigWithBasePath', () => {
+    // A fetch stand-in for api.github.com that has no Pages site for the
+    // repository yet: no network, and the token is fake.
+    const fakeFetch = (enabled) => {
+        const calls = []
+        const fetch = async (url, init) => {
+            calls.push(`${init.method} ${url}`)
+            const [status, body] = init.method === 'GET' ? [404, { message: 'Not Found' }] : enabled
+            return { ok: status < 300, status, statusText: '', text: async () => JSON.stringify(body) }
+        }
+        return { fetch, calls }
+    }
+    const repository = { repository: 'octo/site', owner: 'octo', name: 'site', private: true }
+
+    it('switches Pages on with a token, writing nothing to stdout or disk, its log on stderr', async () => {
+        vi.spyOn(process, 'cwd').mockReturnValue(workdir)
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+        const { fetch, calls } = fakeFetch([201, { html_url: 'https://octo.github.io/site/', build_type: 'workflow' }])
+        const result = await api.enablePages({ token: 'ghu_fake', fetch, repository })
+
+        expect(calls).toEqual([
+            'GET https://api.github.com/repos/octo/site/pages',
+            'POST https://api.github.com/repos/octo/site/pages',
+        ])
+        expect(result).toEqual({ htmlUrl: 'https://octo.github.io/site/', basePath: '/site', buildType: 'workflow' })
+        const logged = stderr.mock.calls.map(([chunk]) => chunk).join('')
+        expect(logged).toBe('Switching on GitHub Pages for octo/site…\n')
+        expect(stdout).not.toHaveBeenCalled()
+        expect(await fs.readdir(workdir)).toEqual([])
+
+        expect(api.appConfigWithBasePath('lang: en\n', result.basePath)).toBe('lang: en\nbase_path: /site\n')
+        expect(stdout).not.toHaveBeenCalled()
+    })
+
+    it('sends every line to an injected log instead, and rejects with a code', async () => {
+        const stderr = vi.spyOn(process.stderr, 'write')
+        const lines = []
+        const { fetch } = fakeFetch([422, { message: 'Your current plan does not support GitHub Pages for this repository.' }])
+        await expect(api.enablePages({ token: 'ghu_fake', fetch, repository, log: (line) => lines.push(line) }))
+            .rejects.toMatchObject({ code: 'pages_private_plan' })
+        expect(lines).toEqual(['Switching on GitHub Pages for octo/site…'])
         expect(stdout).not.toHaveBeenCalled()
         expect(stderr).not.toHaveBeenCalled()
     })
