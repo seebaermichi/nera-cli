@@ -542,7 +542,9 @@ if (hasErrors(results)) console.error(results)
     for the caller to commit. Its errors carry a `code`: `invalid_name`
     (before any request), `name_taken` and `not_permitted` (GitHub answered
     403: the app is not installed on the account, or may not create
-    repositories there).
+    repositories there). `isValidRepoName(name)` is the name check on its
+    own, a boolean that never throws, and `GITHUB_APP_INSTALL_PAGE` the page
+    where the app is installed, which the `not_permitted` message names.
 -   `enablePages({ token, fetch, repository, log })` — switches GitHub Pages
     on for the repository with the `workflow` build type, the way
     `nera publish` does: new, left as it is when it is already on, or switched

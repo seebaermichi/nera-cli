@@ -67,6 +67,24 @@ export { WORKFLOW_PATH as DEPLOY_WORKFLOW_PATH } from './publish/status.js'
  * "scaffold into `cwd`", is not a project name and throws here.
  */
 export { validateProjectName } from './scaffold.js'
+/**
+ * isValidRepoName(name): whether `name` is a name GitHub takes for a
+ * repository, the check `createRepository` and `nera publish --repo` run
+ * before any request, on its own, so a caller can refuse a name up front
+ * without matching an error message. True for letters, digits, `.`, `-` and
+ * `_`, at most 100 characters, neither `.` nor `..` and not ending in `.git`
+ * (in any case); false for anything else, also for a value that is no
+ * string. Never throws.
+ */
+export { isValidRepoName } from './publish/site-config.js'
+/**
+ * GITHUB_APP_INSTALL_PAGE: the page where a user installs the "Nera Static"
+ * GitHub App on their account, or changes what it may do there
+ * (`https://github.com/apps/nera-static/installations/new`) — the address
+ * `nera publish` opens, and the one `createRepository`'s `not_permitted`
+ * error names, for a caller that words that error itself.
+ */
+export { INSTALL_PAGE as GITHUB_APP_INSTALL_PAGE } from './publish/repository.js'
 
 const logToStderr = (line) => process.stderr.write(`${line}\n`)
 

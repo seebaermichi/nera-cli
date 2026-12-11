@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.37.0] - 2026-12-11
+
+### Added
+
+-   `isValidRepoName(name)` in the programmatic API: whether GitHub takes `name` for a repository (letters, digits, `.`, `-` and `_`, at most 100 characters, neither `.` nor `..`, not ending in `.git`), the check `createRepository` and `nera publish --repo` run before any request. It returns a boolean and never throws, so a caller such as a hosted tool can refuse a name before it does anything else.
+-   `GITHUB_APP_INSTALL_PAGE` in the programmatic API: the page where a user installs the "Nera Static" GitHub App or changes what it may do (`https://github.com/apps/nera-static/installations/new`), the address `createRepository`'s `not_permitted` error names, for a caller that words that error itself.
+
 ## [1.36.0] - 2026-12-11
 
 ### Added

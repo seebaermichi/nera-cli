@@ -38,6 +38,7 @@ describe('the @nera-static/nera entry point', () => {
             'BUNDLED_STARTERS',
             'CatalogError',
             'DEPLOY_WORKFLOW_PATH',
+            'GITHUB_APP_INSTALL_PAGE',
             'addPlugin',
             'appConfigWithBasePath',
             'basePathOf',
@@ -46,6 +47,7 @@ describe('the @nera-static/nera entry point', () => {
             'createSite',
             'enablePages',
             'hasErrors',
+            'isValidRepoName',
             'listCatalog',
             'listStarters',
             'pluginFiles',
@@ -109,6 +111,33 @@ describe('validateProjectName', () => {
 
     it('refuses `.`, which createSite takes as "scaffold into cwd" rather than a name', () => {
         expect(() => api.validateProjectName('.')).toThrow(/Invalid project name/)
+    })
+})
+
+describe('isValidRepoName and GITHUB_APP_INSTALL_PAGE', () => {
+    it('says whether GitHub takes a name for a repository, without throwing', () => {
+        for (const name of ['my-bakery', 'site.v2', '.github', 'x'.repeat(100)]) {
+            expect(api.isValidRepoName(name), name).toBe(true)
+        }
+        for (const name of ['', '.', '..', 'a b', 'a/b', 'site.git', 'SITE.GIT', 'x'.repeat(101), undefined]) {
+            expect(api.isValidRepoName(name), String(name)).toBe(false)
+        }
+    })
+
+    it('refuses the very names createRepository refuses before any request', async () => {
+        const fetch = vi.fn()
+        for (const name of ['site.git', '..', 'a/b']) {
+            expect(api.isValidRepoName(name)).toBe(false)
+            await expect(api.createRepository({ token: 't', fetch, name, log: () => {} })).rejects.toMatchObject({ code: 'invalid_name' })
+        }
+        expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('names the install page of the Nera Static GitHub App, the one a not_permitted error names', async () => {
+        expect(api.GITHUB_APP_INSTALL_PAGE).toBe('https://github.com/apps/nera-static/installations/new')
+        const fetch = async () => Response.json({ message: 'Resource not accessible by integration' }, { status: 403 })
+        await expect(api.createRepository({ token: 't', fetch, name: 'site', log: () => {} }))
+            .rejects.toMatchObject({ code: 'not_permitted', message: expect.stringContaining(api.GITHUB_APP_INSTALL_PAGE) })
     })
 })
 
