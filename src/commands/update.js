@@ -101,13 +101,17 @@ export async function raiseRanges(cwd, names) {
 // A THIN site depends on @nera-static/nera and carries no engine source.
 // A LEGACY site is a clone of the old generator: it vendors the engine under
 // src/ and has no @nera-static/nera dependency — the case `nera update` migrates.
-export function classifyProject(pkg, cwd = process.cwd()) {
+// `exists(file)` answers for a site-relative, `/`-separated file; by default
+// it looks in `cwd`, a caller without a folder passes its own.
+export function classifyProject(
+    pkg,
+    cwd = process.cwd(),
+    { exists = (file) => fssync.existsSync(path.join(cwd, file)) } = {},
+) {
     const deps = { ...pkg.dependencies, ...pkg.devDependencies }
     if (deps['@nera-static/nera']) return 'thin'
 
-    const vendorsEngine =
-        fssync.existsSync(path.join(cwd, 'src', 'core.js')) &&
-        fssync.existsSync(path.join(cwd, 'src', 'render.js'))
+    const vendorsEngine = exists('src/core.js') && exists('src/render.js')
     if (vendorsEngine) return 'legacy'
 
     return 'unknown'
