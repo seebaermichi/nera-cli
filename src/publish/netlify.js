@@ -108,6 +108,43 @@ export async function ensureSite({ client, siteId, name, log, random = randomSuf
     )
 }
 
+// Where a site's owner changes who can see it, in Netlify's app.
+const VISIBILITY_SETTING = 'Project configuration → General → Visitor access'
+
+// Whether only members of the site's Netlify team can see the published site
+// (`non_production` protects the previews alone).
+const isPrivate = (site) => site.sso_login === true && site.sso_login_context !== 'non_production'
+
+// Newer Netlify teams start every site as private, and publishing means that
+// visitors can see it: a site this run created is made public. One that
+// existed before stays as its owner left it. A site that is private in the
+// end is said so, and never stops the publish. Resolves the site as Netlify
+// describes it now.
+export async function ensurePublic({ client, site, created, log }) {
+    let now = site
+    let reason = ''
+    if (created) {
+        try {
+            now = checkedSite(await client.patch(`/sites/${encodeURIComponent(site.id)}`, { sso_login: false }), 'for the visibility')
+        } catch (err) {
+            if (!(err instanceof NetlifyError)) throw err
+            reason = ` (${err.message})`
+        }
+    }
+    if (reason) {
+        log(
+            `Netlify did not confirm that everyone can see the site${reason}. ` +
+                `If visitors get a login page, make it public in Netlify: ${VISIBILITY_SETTING}.`,
+        )
+    } else if (isPrivate(now)) {
+        log(
+            `The Netlify site ${now.name ?? now.id} is private: visitors get a login page. ` +
+                `To let everyone see it, make it public in Netlify: ${VISIBILITY_SETTING}.`,
+        )
+    }
+    return now
+}
+
 // The first instant of `now`'s calendar month in UTC, as milliseconds.
 export function monthStart(now) {
     const date = new Date(now)
@@ -205,7 +242,8 @@ export async function applyDomain({ client, site, domain, resolver, log }) {
 }
 
 // Prepare Netlify before the first push: sign in (netlify-auth.js), create
-// or reuse the site and record its id in config/publish.yaml, remove
+// or reuse the site and record its id in config/publish.yaml, make a new
+// site public, remove
 // `base_path` (Netlify serves from the root), set `--domain` (`options.domain`)
 // and check the custom domain's DNS, store the token and the site id as
 // encrypted repository secrets (written every run, since the token may have
@@ -252,7 +290,8 @@ async function setUp(host) {
     if (await writeBasePath(cwd, '')) {
         log(`Removed base_path from ${APP_CONFIG}: Netlify serves the site from the root.`)
     }
-    const site = await applyDomain({ client, site: ensured.site, domain: options.domain, resolver, log })
+    const visible = await ensurePublic({ client, ...ensured, log })
+    const site = await applyDomain({ client, site: visible, domain: options.domain, resolver, log })
 
     await setRepositorySecrets(github, repository, { [TOKEN_SECRET]: tokens.accessToken, [SITE_SECRET]: site.id })
     log(`Stored ${TOKEN_SECRET} and ${SITE_SECRET} as encrypted secrets of ${repository.repository}.`)

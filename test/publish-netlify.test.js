@@ -7,6 +7,7 @@ import { parse } from 'yaml'
 import {
     netlify,
     ensureSite,
+    ensurePublic,
     checkCredits,
     applyDomain,
     monthStart,
@@ -121,6 +122,47 @@ describe('ensureSite', () => {
         expect(error).toBeInstanceOf(NetlifyError)
         expect(error.status).toBe(401)
         expect(error.message).not.toContain(TOKEN)
+    })
+})
+
+describe('ensurePublic', () => {
+    const PRIVATE = { id: 'abc', name: 'my-site', sso_login: true, sso_login_context: 'all' }
+
+    async function ensure(created, { site = PRIVATE, token = TOKEN } = {}) {
+        const host = fakeNetlify({ token, sites: { abc: { ...site } } })
+        const { lines, log } = recorder()
+        const result = await ensurePublic({ client: clientFor(host), site, created, log })
+        return { result, lines, host }
+    }
+
+    it('a new site of a team that starts sites as private is made public', async () => {
+        const { result, lines, host } = await ensure(true)
+        expect(host.events).toEqual(['update site my-site {"sso_login":false}'])
+        expect(result.sso_login).toBe(false)
+        expect(lines).toEqual([])
+    })
+
+    it('an existing private site stays private, and the log says so', async () => {
+        const { result, lines, host } = await ensure(false)
+        expect(host.events).toEqual([])
+        expect(result).toEqual(PRIVATE)
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('The Netlify site my-site is private: visitors get a login page.')
+    })
+
+    it('an existing site that is public, or protects only its previews, is not mentioned', async () => {
+        for (const change of [{ sso_login: false }, { sso_login_context: 'non_production' }]) {
+            expect((await ensure(false, { site: { ...PRIVATE, ...change } })).lines).toEqual([])
+        }
+    })
+
+    it('a refusal does not stop the publish and names the setting, without the token', async () => {
+        const { result, lines } = await ensure(true, { token: 'nfp_other_token' })
+        expect(result).toEqual(PRIVATE)
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('Netlify did not confirm that everyone can see the site (Netlify answered 401')
+        expect(lines[0]).toContain('Visitor access')
+        expect(lines[0]).not.toContain(TOKEN)
     })
 })
 
@@ -241,7 +283,7 @@ describe('netlify.setUp with --domain, and liveUrl', () => {
 
     it('sets the domain after the site exists and base_path is gone; liveUrl is https://<domain>/', async () => {
         const { host, result, lines, netlifyHost } = await setUp({ domain: 'www.example.com' })
-        expect(netlifyHost.events).toEqual(['create site site', 'update site site {"custom_domain":"www.example.com"}'])
+        expect(netlifyHost.events).toEqual(['create site site', 'update site site {"sso_login":false}', 'update site site {"custom_domain":"www.example.com"}'])
         expect(result.custom_domain).toBe('www.example.com')
         expect(await fs.readFile(path.join(site, 'config/app.yaml'), 'utf-8')).toBe('lang: en\n')
         expect(lines).toContain('DNS for www.example.com is set up: it points to Netlify.')

@@ -986,6 +986,7 @@ describe('publishSite with the netlify adapter — end to end over a fake GitHub
         const order = github.events.filter((event, i, all) => event !== all[i - 1])
         expect(order).toEqual([
             'installation', 'create repository', `create site ${REPO}`,
+            `update site ${REPO} {"sso_login":false}`,
             'store secret NETLIFY_AUTH_TOKEN', 'store secret NETLIFY_SITE_ID', 'push', 'poll run',
         ])
         expect(Object.keys(github.secrets)).toEqual(['NETLIFY_AUTH_TOKEN', 'NETLIFY_SITE_ID'])

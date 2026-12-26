@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.37.1] - 2026-12-26
+
+### Fixed
+
+-   `nera publish --target netlify` lets everyone see a site it creates. Netlify teams created since 2026-07-28 start every new site as private, so visitors got Netlify's login page although the publish had succeeded. A site that existed before keeps its setting; when it is private, the log says so and names the setting in Netlify. A refusal does not stop the publish.
+
 ## [1.37.0] - 2026-12-11
 
 ### Added
