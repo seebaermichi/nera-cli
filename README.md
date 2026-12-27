@@ -34,7 +34,7 @@ package is named after the folder (`My Bakery` → `my-bakery`).
 | `nera serve` | Serve the already-built `public/` folder. |
 | `nera update` | Update the site's Nera packages and raise their caret ranges in `package.json` (and `package-lock.json`) to the installed versions, then create a missing `AGENTS.md`/`CLAUDE.md` and refresh the Nera part of `AGENTS.md` and the `nera` skill (see [Instructions for AI assistants](#instructions-for-ai-assistants)). On a legacy cloned site, `nera update --migrate` converts it to the thin model. |
 | `nera validate` | Check the site's sources (layouts, includes, YAML) before publishing; exits non-zero on any error. `--json` for machine-readable output. |
-| `nera check` | Check the built `public/` for accessibility, privacy and legal-notice problems (see below). Build first. `--json` for machine-readable output. |
+| `nera check` | Check the built `public/` for broken links, accessibility, privacy and legal-notice problems (see below). Build first. `--external` also requests the links to other sites. `--json` for machine-readable output. |
 | `nera publish` | Publish the site through GitHub: sign in with the "Nera Static" GitHub App, create (or reuse) the repository, generate `.github/workflows/deploy.yml` (its build job keeps `.nera-cache` between runs, so `@nera-static/plugin-images` re-encodes only new or changed images), push, and follow the Actions run. The host is GitHub Pages (`--target github-pages`, the default): it switches Pages on with the GitHub Actions build type, sets `base_path` in `config/app.yaml` to match the Pages address (`/<repo>` for a project page, none for a `<user>.github.io` repository or a custom domain) and prints the live URL. `--domain <host>` sets a custom domain in the Pages settings (no `CNAME` file), checks its DNS on every run and prints the records to set when they are missing or wrong; they never stop the publish. Or the host is Netlify (`--target netlify`): GitHub Actions still builds the site, and the deploy job uploads `public/` to Netlify's API, so Netlify's own build never runs. `nera publish` signs in to Netlify through the "Nera CLI" OAuth app (it prints the authorize link and opens it in a terminal, links the sign-up page if you have no account, and waits), creates the Netlify site named after the repository and lets everyone see it, also where your Netlify team starts new sites as private (or reuses the one in `config/publish.yaml`, which stays as private or public as it is), stores `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` as encrypted repository secrets, removes `base_path` and prints the live URL (`https://<site>.netlify.app`, or the custom domain). `--domain <host>` sets the Netlify custom domain and checks its DNS (`A 75.2.60.5` for a bare domain, a `CNAME` to `<site>.netlify.app` otherwise); Netlify issues the certificate by itself. Netlify's free plan has 300 credits a month and each production deploy costs 15, so about 20 deploys use it up (bandwidth comes on top) and Netlify then pauses your sites until the next month: the first set-up says so, and later runs warn before the push once this month's deploys reach 80 % of the budget. The chosen target is kept in `config/publish.yaml`, so a later `nera publish` reuses it. Without `--target` and without a target in `config/publish.yaml`, `nera publish` on a terminal asks "Is this a site for a business?" (Enter: no) and then where to publish: Netlify is recommended for a business (its terms allow commercial sites on the free plan, GitHub Pages' do not), GitHub Pages otherwise, and Enter takes the recommended one; Ctrl-C cancels before anything is signed in to or written. With `--yes`, `--json` or without a terminal nothing is asked and the target is GitHub Pages. `nera publish --target <other>` on a site already published to the other host moves it: the new host is set up and the workflow's deploy job swapped, the old host is left untouched, and the CLI prints how to remove the site there (GitHub Pages: "Unpublish site" in the repository's Pages settings; Netlify: delete the site in app.netlify.com and the two now unused repository secrets) and that a custom domain points to the old host until its DNS records change (`--domain <host>` sets it on the new one). `--json` then reports the old target's id as `movedFrom`. `--repo <name>` names the repository (default: the folder name), `--private` makes it private (GitHub Pages serves a private repository only on a paid plan), `--yes` never asks, `--json` prints one JSON object (`url` holds the live URL) and the browser steps as JSON lines on stderr (see [Machine-readable output](#machine-readable-output)), `--sign-out` removes the stored GitHub and Netlify tokens. The Netlify token is kept like the GitHub one (keychain, else `~/.config/nera/netlify-credentials.json`); `NERA_NETLIFY_TOKEN` takes precedence and is never written. |
 
 A scaffolded site is a thin project — no vendored engine, no clone. It lists one
@@ -275,12 +275,16 @@ an about page and a contact form).
 ```bash
 nera build --check    # build, then check — what a CI job runs
 nera check            # check an existing public/ without rebuilding
+nera check --external # also request the links to other sites
 ```
 
 `nera validate` reads the sources; `nera check` reads the **built** output — the
 page a visitor gets, with its layout, navigation, footer, scripts, stylesheets
 and fonts — and reports what a parser can find there:
 
+- **Links** (`link-*`): links to pages or files the build does not hold, jump
+  targets (`#contact`) the target page does not have, missing images, links into
+  another language without `hreflang`.
 - **Accessibility** (`a11y-*`, WCAG 2.2 AA where machine-decidable): `<html
   lang>`, `<title>`, one `<h1>`, heading jumps, `alt` text, form labels, link
   names, `<main>`, a skip link, named navigations, duplicate ids, zoom blocked
@@ -296,6 +300,13 @@ Every finding is a **warning** by default, so `nera check` exits `0`; it exits
 `1` only when a rule you promoted to `error` fires. Without `public/` it stops
 with "run `nera build` first". A template problem is reported once, with the
 number of pages it appears on.
+
+`--external` adds a second report about the links to other sites, and is the only
+part that uses the network. Each address is requested once. A link is *broken*
+when the server answers 404 or 410 or the host does not exist, and *not
+confirmed* after any other error or without an answer in time: many sites refuse
+automated requests to pages that work, so open those in a browser. The report
+never changes the exit code. `nera build --check` requests nothing.
 
 These are hints, not legal advice, and a clean run is not proof of compliance:
 automated checks find only part of the accessibility problems (about a third of
@@ -365,6 +376,12 @@ warnings alone keep it `true`. When the command cannot run — no `public/` for
 Every log line (the build log, plugin output) goes to stderr, and the exit code
 is the same as without `--json`. `nera build --json` without `--check` prints
 `{ "ok": true, "results": [] }` after a successful build.
+
+`nera check --external --json` adds `external`, the findings about links to other
+sites. Each has the fields above plus the requested `url` and a `status`
+(`broken` or `not-confirmed`). When the external check itself failed, `external`
+is `[]` and `externalError` holds the message. Neither changes `ok` or the exit
+code.
 
 `nera add <plugin> --json` prints what it did:
 
@@ -504,6 +521,11 @@ if (hasErrors(results)) console.error(results)
     for the site in `cwd`, returning the validator's records (the `results` of
     the JSON above). `check` throws when there is no build yet. `hasErrors(results)`
     is `true` when any record is an error.
+-   `checkExternal({ cwd })` — the second report of `nera check --external`, a
+    `Promise` of the `external` list above. It rejects when there is no build
+    yet. It requests whatever address a page names, your internal network
+    included, so a server that checks sites of others uses `checkExternalLinks`
+    of `@nera-static/validate` with its own `fetch` instead.
 -   `renderDeployWorkflow({ target })` — the deploy workflow `nera publish`
     writes as `.github/workflows/deploy.yml`, as text (a `Promise<string>`),
     its generated first line included: commit it unchanged and a later

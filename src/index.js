@@ -1,7 +1,8 @@
 // The public API of @nera-static/nera, for programs that drive Nera without
 // spawning the `nera` bin, such as @nera-static/mcp. It covers the catalogs,
 // site creation (as a folder, createSite, or as a set of files, siteFiles)
-// and the two validator passes; build, dev, serve and publish
+// and the checks of the validator (the sources, the built output and, over
+// the network, its links to other sites); build, dev, serve and publish
 // stay `nera` child processes, because the engine and every plugin read
 // process.cwd() and log to stdout. The pieces of publish in the API are the
 // ones a tool without a site folder needs to do the same through the GitHub
@@ -13,7 +14,7 @@
 // Nothing here writes to stdout or reads stdin, so a caller whose stdout is a
 // protocol channel (an MCP server over stdio) can import it as is. Heavy
 // dependencies (vite, chokidar) are not loaded by this module.
-import { validateSite, validateOutput } from '@nera-static/validate'
+import { validateSite, validateOutput, checkExternalLinks } from '@nera-static/validate'
 import { createSite as createSiteWithOptions } from './scaffold.js'
 import { siteFiles as siteFilesWithOptions } from './site-files.js'
 import { addPlugin as addPluginWithOptions } from './plugin.js'
@@ -404,6 +405,27 @@ export function validate({ cwd = process.cwd() } = {}) {
  */
 export function check({ cwd = process.cwd() } = {}) {
     return validateOutput({ cwd })
+}
+
+/**
+ * Check where a site's built output links to on other sites, like the second
+ * report of `nera check --external`. `validate` and `check` never use the
+ * network; this requests every external link once. Rejects when there is no
+ * build yet ("run `nera build` first").
+ *
+ * It requests whatever address a page names, addresses in the local network
+ * included. A server that checks sites of others must not call this, but
+ * `checkExternalLinks` of @nera-static/validate with a `fetch` that refuses
+ * those.
+ *
+ * @param {{ cwd?: string }} [options] the site's folder (default process.cwd())
+ * @returns {Promise<Array<{ file: string, line: number|null,
+ *     severity: 'warning', rule: 'link-external', message: string, url: string,
+ *     status: 'broken'|'not-confirmed' }>>} the validator's records, never an
+ *     error: a foreign server does not decide about the site
+ */
+export async function checkExternal({ cwd = process.cwd() } = {}) {
+    return checkExternalLinks({ cwd })
 }
 
 /**

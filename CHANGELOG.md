@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+-   `nera check --external` also requests every link to another site, once each, and prints a second report after the normal one: broken links (404, 410, unknown host) and links that could not be confirmed (any other error status, a timeout, a failed request) apart. It never changes the exit code. With `--json`, the object also has `external`, the list of those findings, and `externalError` when the external check itself failed; `ok` stays about `results` alone. Without the flag nothing is requested.
+-   `checkExternal({ cwd })` in the programmatic API: the findings of that second report, as a promise. `check` stays synchronous and without network.
+
+### Changed
+
+-   `nera check` and `nera build --check` report links to missing pages and files, missing jump targets, missing images and links into another language without `hreflang` (`link-broken`, `link-anchor`, `link-image`, `link-language` of `@nera-static/validate` 1.17.0). All are warnings, so the exit code stays `0` unless you promote one to `error`.
+
 ## [1.38.2] - 2026-12-27
 
 ### Fixed

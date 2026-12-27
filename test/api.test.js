@@ -6,6 +6,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import * as api from '@nera-static/nera'
 import { BUNDLED_STARTERS as bundledStarters } from '../src/starters.js'
+import { linkServer } from './helpers/link-server.js'
 import { githubPages } from '../src/publish/pages.js'
 import { netlify } from '../src/publish/netlify.js'
 import { renderWorkflow, writeWorkflow, WORKFLOW_FILE, GENERATED_HEADER } from '../src/publish/workflow.js'
@@ -43,6 +44,7 @@ describe('the @nera-static/nera entry point', () => {
             'appConfigWithBasePath',
             'basePathOf',
             'check',
+            'checkExternal',
             'createRepository',
             'createSite',
             'enablePages',
@@ -462,6 +464,24 @@ describe('validate and check', () => {
         expect(results).toContainEqual(expect.objectContaining({ rule: 'a11y-html-lang', severity: 'warning' }))
         expect(api.hasErrors(results)).toBe(false)
         expect(stdout).not.toHaveBeenCalled()
+    })
+
+    it('checkExternal resolves the findings about other sites, and rejects before a build', async () => {
+        await expect(api.checkExternal({ cwd: site })).rejects.toThrow('run `nera build` first')
+        const server = await linkServer()
+        try {
+            await fs.mkdir(path.join(site, 'public'))
+            await fs.writeFile(
+                path.join(site, 'public', 'index.html'),
+                PAGE_WITHOUT_LANG.replace('<h1>', `<a href="${server.base}/404">x</a><h1>`),
+            )
+            expect(await api.checkExternal({ cwd: site })).toEqual([
+                expect.objectContaining({ rule: 'link-external', status: 'broken', url: `${server.base}/404` }),
+            ])
+            expect(stdout).not.toHaveBeenCalled()
+        } finally {
+            await server.close()
+        }
     })
 })
 

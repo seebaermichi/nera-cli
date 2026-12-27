@@ -7,6 +7,7 @@ import { validateSite, validateOutput } from '@nera-static/validate'
 import { scaffoldProject } from '../src/scaffold.js'
 import { runValidate } from '../src/commands/validate.js'
 import { runCheck } from '../src/commands/check.js'
+import { linkServer } from './helpers/link-server.js'
 
 // This repo, `@nera-static/nera` itself: `nera()` runs its own bin/nera.js.
 const REPO = path.resolve(import.meta.dirname, '..')
@@ -21,9 +22,9 @@ const REPO = path.resolve(import.meta.dirname, '..')
 const cli = (args) => nera(target, args, { root: REPO })
 
 // A built page that is clean except for its missing `lang` (a11y-html-lang).
-const builtHtml = (htmlAttrs) =>
+const builtHtml = (htmlAttrs, links = '') =>
     `<!DOCTYPE html>\n<html${htmlAttrs}>\n  <head>\n    <title>T</title>\n  </head>\n  <body>\n` +
-    '    <a href="#main">Skip</a><main id="main"><h1>Hi</h1></main>' +
+    '    <a href="#main">Skip</a><main id="main"><h1>Hi</h1>' + links + '</main>' +
     '<footer><a href="/imprint.html">Imprint</a> <a href="/privacy.html">Privacy</a></footer>\n' +
     '  </body>\n</html>\n'
 
@@ -48,9 +49,12 @@ afterEach(async () => {
 // Everything written to stdout, parsed as one JSON document.
 const printedJson = () => JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(''))
 
+// The same page three times, so the footer's two links lead somewhere.
 const writePublic = async (html) => {
     await fs.mkdir(path.join(target, 'public'), { recursive: true })
-    await fs.writeFile(path.join(target, 'public', 'index.html'), html)
+    for (const page of ['index', 'imprint', 'privacy']) {
+        await fs.writeFile(path.join(target, 'public', `${page}.html`), html)
+    }
 }
 
 const promote = (rule) =>
@@ -143,6 +147,102 @@ describe('nera check --json', () => {
         expect(console.log).toBe(before.log)
         expect(process.stdout.write).toBe(before.write)
     })
+})
+
+describe('nera check --external --json', () => {
+    let server
+    const link = (code) => `<a href="${server.base}/${code}">${code}</a>`
+
+    beforeEach(async () => {
+        server = await linkServer()
+    })
+
+    afterEach(async () => {
+        vi.unstubAllEnvs()
+        vi.restoreAllMocks()
+        await server.close()
+    })
+
+    it('adds `external` next to the unchanged results; ok stays true', async () => {
+        await writePublic(builtHtml('', link(404) + link(403)))
+
+        expect(await runCheck({ cwd: target, json: true, external: true })).toBe(0)
+        expect(printedJson()).toEqual({
+            ok: true,
+            results: validateOutput({ cwd: target }),
+            external: [
+                expect.objectContaining({ url: `${server.base}/404`, status: 'broken' }),
+                expect.objectContaining({ url: `${server.base}/403`, status: 'not-confirmed' }),
+            ],
+        })
+    })
+
+    it('ok is false for an error of the normal check alone', async () => {
+        await writePublic(builtHtml('', link(200)))
+        await promote('a11y-html-lang')
+
+        expect(await runCheck({ cwd: target, json: true, external: true })).toBe(1)
+        expect(printedJson()).toMatchObject({ ok: false, external: [] })
+    })
+
+    it('a failed external check: `externalError`, the results and ok unchanged', async () => {
+        await writePublic(builtHtml('', link(200)))
+        vi.spyOn(globalThis, 'fetch', 'get').mockImplementation(() => {
+            throw new Error('no fetch')
+        })
+
+        expect(await runCheck({ cwd: target, json: true, external: true })).toBe(0)
+        expect(printedJson()).toEqual({
+            ok: true,
+            results: validateOutput({ cwd: target }),
+            external: [],
+            externalError: 'no fetch',
+        })
+    })
+
+    it('without public/: the failure shape with an empty `external`, exit 1', async () => {
+        expect(await runCheck({ cwd: target, json: true, external: true })).toBe(1)
+        expect(printedJson()).toEqual({
+            ok: false,
+            error: expect.stringContaining('run `nera build` first'),
+            results: [],
+            external: [],
+        })
+    })
+
+    it('as a child: one whole object on stdout, and the process ends though a handle is open', async () => {
+        // Past the 64 KiB a pipe holds, so an exit that does not wait for
+        // stdout would cut the object off.
+        const count = 400
+        const links = Array.from({ length: count }, (_, i) => `<a href="${server.base}/404?${i}">x</a>`)
+        await writePublic(builtHtml(' lang="en"', links.join('\n')))
+        // Stands in for a connection attempt that outlives its timeout.
+        const openHandle = encodeURIComponent('setInterval(() => {}, 1000)')
+        vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${openHandle}`)
+
+        const { code, stdout } = await cli(['check', '--external', '--json'])
+
+        expect(code).toBe(0)
+        expect(stdout.length).toBeGreaterThan(64 * 1024)
+        const out = JSON.parse(stdout)
+        expect(out.ok).toBe(true)
+        expect(out.external).toHaveLength(count)
+        expect(server.requests).toHaveLength(count)
+    }, 30_000)
+
+    it('check without the flag and build --check request nothing', async () => {
+        await fs.appendFile(path.join(target, 'pages', 'index.md'), `\n${link(404)}\n`)
+
+        const build = await cli(['build', '--check', '--json'])
+        const check = await cli(['check', '--json'])
+
+        expect(await fs.readFile(path.join(target, 'public', 'index.html'), 'utf8')).toContain(link(404))
+        for (const { code, stdout } of [build, check]) {
+            expect(code).toBe(0)
+            expect(JSON.parse(stdout)).not.toHaveProperty('external')
+        }
+        expect(server.requests).toEqual([])
+    }, 30_000)
 })
 
 // The child runs below build the site once or twice each: past vitest's

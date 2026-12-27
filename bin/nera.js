@@ -11,6 +11,7 @@ import { runAdd } from '../src/commands/add.js'
 
 const [, , command, ...rest] = process.argv
 const json = rest.includes('--json')
+const external = rest.includes('--external')
 
 // The long usage lines, one line each in the output: the AGENTS.md test
 // looks a flag up on its command's usage line.
@@ -30,6 +31,10 @@ const PUBLISH_HELP =
     'the old host; --domain <host> for a custom domain, --repo <name>, --private, --yes to never ask, ' +
     '--json, --sign-out to remove the stored GitHub and Netlify sign-ins)'
 
+const CHECK_HELP =
+    'check the built public/ (links, accessibility, privacy, legal hints) (--external to also request ' +
+    'the links to other sites, --json for machine-readable output)'
+
 const usage = `Nera — the static site generator CLI
 
 Usage:
@@ -41,9 +46,18 @@ Usage:
   nera add <plugin>  ${ADD_HELP}
   nera update        update Nera packages (or migrate a cloned site with --migrate)
   nera validate      check the site (layouts, includes, YAML) before publish (--json for machine-readable output)
-  nera check         check the built public/ (accessibility, privacy, legal hints) (--json for machine-readable output)
+  nera check         ${CHECK_HELP}
   nera publish       ${PUBLISH_HELP}
 `
+
+// End the process with `process.exitCode` although something is still open:
+// a connection attempt to a silent host outlives its timeout by seconds. What
+// was printed is flushed first, or a long report into a pipe would be cut off.
+async function exitNow() {
+    await Promise.all([process.stdout, process.stderr].map((stream) =>
+        new Promise((resolve) => stream.write('', resolve))))
+    process.exit()
+}
 
 try {
     switch (command) {
@@ -69,7 +83,8 @@ try {
             process.exitCode = runValidate({ json })
             break
         case 'check':
-            process.exitCode = runCheck({ json })
+            process.exitCode = await runCheck({ json, external })
+            if (external) await exitNow()
             break
         case 'publish':
             process.exitCode = await runPublish(rest)
