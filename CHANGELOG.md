@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.38.0] - 2026-12-27
+
+### Added
+
+-   `siteFiles` takes three options for a server that builds sites for others, each on its own and off by default; without them it works as before. The README's "`siteFiles` on a server" says what each one does not cover.
+    -   `lockfileTimeout` (milliseconds) limits the step in which npm resolves the lockfile. Past it, npm is killed and the promise rejects with the `code` `registry_timeout`; npm failing in that step rejects with `registry_failed`, npm's reason in the message (at most 300 characters, without the path of its debug log) and the child's error as `cause`. Every child then runs in a process group of its own, so the timeout and `signal` also end what npm started. A starter download is not covered by the timeout, only by `signal`.
+    -   `isolateNpm` runs every npm call with an environment of only `PATH`, the registry (`npm_config_registry`) and npm's own settings, without the user's, the global or a project's `.npmrc`, and with npm's cache in the temp folder. Proxy variables are dropped too, and a GitHub starter may still use git and the account's SSH keys.
+    -   `copyStarter` reads a local starter from a copy in the temp folder, made without its `node_modules` and symlinks.
+
+### Changed
+
+-   `@nera-static/plugin-utils` is now `^1.16.0`; its `npmErrorLines` also finds the reason a failed starter download names.
+
+### Security
+
+-   Symlinks in a downloaded starter are removed after unpacking. Before, a starter whose `README.md` was a symlink could put the "First steps" section of another file on the machine into the output of `nera new` and into `siteFiles`' `firstSteps`.
+
 ## [1.37.1] - 2026-12-26
 
 ### Fixed

@@ -141,13 +141,20 @@ export function createSite(projectName, options = {}) {
  * dependencies from the registry (`npm install --package-lock-only
  * --ignore-scripts --no-audit --no-fund`): nothing is installed and no
  * package script runs. npm's output is not shown; when it fails, the
- * rejection's message carries what npm printed.
+ * rejection's message carries what npm printed (with `lockfileTimeout`, only
+ * the reason).
+ *
+ * `lockfileTimeout`, `isolateNpm` and `copyStarter` are for a server that
+ * builds sites for others. Each works on its own, and all are off by default.
+ * None of them is a sandbox, and none checks where the starter's own
+ * dependencies point (`file:`, git, a URL).
  *
  * @param {string} projectName the site's package name, checked by
  *     `validateProjectName` (`.` is refused: there is no folder to take a
  *     name from)
  * @param {{ starter?: string, variant?: string, name?: string, lang?: string,
- *     lockfile?: boolean, log?: (line: string) => void,
+ *     lockfile?: boolean, lockfileTimeout?: number, isolateNpm?: boolean,
+ *     copyStarter?: boolean, log?: (line: string) => void,
  *     env?: NodeJS.ProcessEnv, signal?: AbortSignal }} [options]
  *     `starter`, `variant`, `name` and `lang` as for `createSite` (a starter
  *     with variants gives its `default` without `variant`; a local starter
@@ -156,12 +163,26 @@ export function createSite(projectName, options = {}) {
  *     on); `theme` is refused, because a
  *     theme's `latest` placeholder is only replaced by a real install;
  *     `lockfile` (default true) adds `package-lock.json`, and needs npm 10.9
- *     or later and the registry; `log` receives every progress line (default:
+ *     or later and the registry; `lockfileTimeout` (milliseconds, a whole
+ *     number from 1 to 2147483647, else a `TypeError`) limits the lockfile
+ *     step alone; the npm version check and a starter download are bounded by
+ *     `signal`. Past it, npm is killed and the promise rejects with the
+ *     `code` `registry_timeout`; npm failing in that step rejects with
+ *     `registry_failed`, npm's reason in the message (at most 300 characters)
+ *     and the child's error as `cause`. It also puts every child in a process
+ *     group of its own, so that the timeout and `signal` end what the child
+ *     started too; `isolateNpm` gives every npm call an environment of only
+ *     `PATH`, the registry (`npm_config_registry` of `env`) and npm's own
+ *     settings, no user, global or project `.npmrc`, and a cache in the temp
+ *     folder. Proxy and certificate variables are dropped too, and a GitHub
+ *     starter may still use git and the account's SSH keys; `copyStarter`
+ *     reads a local starter from a copy in the temp folder, made without its
+ *     `node_modules` and symlinks; `log` receives every progress line (default:
  *     stderr), without `createSite`'s closing ones about the site's folder
  *     (`✅ Done!`, the first steps, `👉 Next steps`); `env` (default
  *     process.env) is the environment of every child (`npm --version`,
- *     `npm pack`, `tar`, `npm install`); `signal` kills the running child and
- *     rejects with `signal.reason`.
+ *     `npm pack`, `tar`, `npm install`), unless `isolateNpm` replaces it;
+ *     `signal` kills the running child and rejects with `signal.reason`.
  * @returns {Promise<{ files: Array<{ path: string, content: Buffer }>,
  *     firstSteps: string|null }>} every file of the site, `path` relative to
  *     its root with `/` on every OS and `content` its bytes (encode as the

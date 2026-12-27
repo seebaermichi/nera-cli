@@ -249,6 +249,30 @@ describe('packStarter', () => {
         expect(fssync.existsSync(path.dirname(path.dirname(dir)))).toBe(false)
     }, 30000)
 
+    it('drops the symlinks of a downloaded starter and leaves their targets alone', async () => {
+        const outside = path.join(workdir, 'outside')
+        await fs.mkdir(outside)
+        await fs.writeFile(path.join(outside, 'secret.md'), '## First steps\n\nsecret\n')
+        const pack = fakeExec([])
+        const exec = (cmd, args, options) => {
+            pack(cmd, args, options)
+            if (cmd !== 'tar') return
+            const unpacked = path.resolve(options.cwd, '../out/package')
+            fssync.rmSync(path.join(unpacked, 'README.md'), { force: true })
+            fssync.symlinkSync(path.join(outside, 'secret.md'), path.join(unpacked, 'README.md'))
+            fssync.symlinkSync(outside, path.join(unpacked, 'pages', 'linked'), 'junction')
+        }
+        const { dir, cleanup } = await fetchStarter('nera-starter-x', {
+            pack: (spec, options) => packStarter(spec, { ...options, exec }),
+        })
+
+        expect(await fs.readdir(dir)).not.toContain('README.md')
+        expect(await fs.readdir(path.join(dir, 'pages'))).not.toContain('linked')
+        expect((await readStarterManifest(dir)).nera.starter.label).toBe('Minimal')
+        expect(await fs.readdir(outside)).toEqual(['secret.md'])
+        await cleanup()
+    })
+
     it('says the starter could not be downloaded and leaves no temp folder', async () => {
         const before = await fs.readdir(os.tmpdir())
         const exec = () => {
@@ -263,6 +287,27 @@ describe('packStarter', () => {
         )
         const after = await fs.readdir(os.tmpdir())
         expect(after.filter((n) => n.startsWith('nera-starter-') && !before.includes(n))).toEqual([])
+    })
+})
+
+describe('the reason a failed download gives', () => {
+    const messageFor = (stderr) =>
+        packStarter('nera-starter-x', {
+            exec: () => {
+                throw Object.assign(new Error('Command failed'), { stderr })
+            },
+        }).then(() => 'no error', (err) => err.message)
+
+    it.each([
+        ['the prefix of older npm versions', 'npm ERR! code E404\nnpm ERR! 404 Not Found\n', ': 404 Not Found'],
+        ['the first line after code and errno', 'npm error code 128\nnpm error errno 128\nnpm error git failed\nnpm error more\n', ': git failed'],
+        ['none when npm names only its code and its log', 'npm error code E500\nnpm error A complete log of this run can be found in: /x.log\n', ''],
+        ['none without output', undefined, ''],
+    ])('is %s', async (_, stderr, reason) => {
+        expect(await messageFor(stderr)).toBe(
+            `Could not download the starter "nera-starter-x" (npm pack nera-starter-x failed${reason}). ` +
+                'Check the starter name for typos and your network connection, then run `nera new` again.',
+        )
     })
 })
 
@@ -296,7 +341,7 @@ describe('fetchStarter', () => {
         const log = () => {}
         const pack = vi.fn(async () => ({ dir: FIXTURE, cleanup: async () => {} }))
         await fetchStarter('blank', { pack, log })
-        expect(pack).toHaveBeenCalledWith('@nera-static/starter-blank', { spec: 'blank', log })
+        expect(pack).toHaveBeenCalledWith('@nera-static/starter-blank', { spec: 'blank', log, dropSymlinks: true })
     })
 
     it('passes env and signal on to pack', async () => {

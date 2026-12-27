@@ -511,7 +511,7 @@ if (hasErrors(results)) console.error(results)
     `/site` for `https://octo.github.io/site/`, `''` for a site at the root.
     `DEPLOY_WORKFLOW_PATH` is that file's path relative to the site's root,
     with `/` on every OS: the `path` the GitHub Actions API reports for its runs.
--   `siteFiles(projectName, { starter, variant, name, lang, lockfile, log, env, signal })`
+-   `siteFiles(projectName, { starter, variant, name, lang, lockfile, lockfileTimeout, isolateNpm, copyStarter, log, env, signal })`
     — a new site as a set of files, for a caller that has no site folder.
     Resolves `{ files: [{ path, content }], firstSteps }`: what
     `createSite(projectName, { install: false })` writes, `path` relative to
@@ -528,7 +528,10 @@ if (hasErrors(results)) console.error(results)
     of its own under the OS temp folder, removed before the promise settles,
     also after an error or an abort; nothing else is written to disk and
     nothing to stdout. A local starter path is read from this machine, so a
-    hosted caller checks a `starter` it got from a user first.
+    hosted caller checks a `starter` it got from a user first. `signal` kills
+    the running child and rejects with `signal.reason`. Three options, all off
+    by default, are for a server; see
+    [`siteFiles` on a server](#sitefiles-on-a-server).
 -   `createRepository({ token, fetch, name, private, log })` — creates the
     site's GitHub repository the way `nera publish` does (`POST /user/repos`
     with `auto_init`, public unless `private`) and writes no file. `token` is
@@ -598,6 +601,67 @@ Building, `nera dev`, `nera serve` and `nera publish` itself are not part of
 the API: run the `nera` bin for those. Only `@nera-static/nera` and
 `@nera-static/nera/package.json` can be imported; the bin and the `skills/`
 folder are reached by path from `package.json`'s folder.
+
+### `siteFiles` on a server
+
+A server that builds sites for others can turn on three options. Each works on
+its own:
+
+```js
+const { files } = await siteFiles('my-site', {
+    starter: 'blog',
+    lockfileTimeout: 60_000,
+    isolateNpm: true,
+    copyStarter: true,
+    signal,
+})
+```
+
+-   **`lockfileTimeout`** (milliseconds, a whole number from 1 to 2147483647)
+    limits how long npm may take to resolve the lockfile, and gives that step's
+    errors a `code`:
+    -   `registry_timeout`: the time was up, and npm was killed.
+    -   `registry_failed`: npm ended with an error, or something else killed
+        it. The message carries npm's own reason (its first three error lines,
+        at most 300 characters, without the path of its debug log), `cause` the
+        child's error with its `code`, `stdout` and `stderr`.
+
+    It also runs every child in a process group of its own. The timeout and
+    `signal` then end everything the child started, not only the child, and so
+    does the child's own exit. What it does not cover:
+    -   The npm version check and a starter download are outside the timeout;
+        `signal` is what bounds them. A failed download has neither of these codes.
+    -   An npm that cannot be started keeps its own error (`ENOENT`; on Windows a
+        shell starts npm, so there it is a `registry_failed`), and an npm that
+        ends well but writes no lockfile gets an error without a `code`.
+    -   A process that leaves the group keeps running. On Windows, which has no
+        such groups, the timeout and `signal` end npm's process tree, but what
+        outlives an npm that has already exited is not found.
+    -   Ctrl-C in a terminal does not reach the children; abort `signal` instead.
+-   **`isolateNpm`** hides the caller from npm. Every npm call (the version
+    check, `npm pack` for a starter, the lockfile) gets an environment built from
+    scratch: `PATH` with the running Node's folder first, the registry from
+    `npm_config_registry` or `NPM_CONFIG_REGISTRY` in `env`, and npm's own
+    settings (on Windows also the few variables Node adds to every child). npm
+    reads no user, global or project `.npmrc`, and its cache and logs lie in the
+    temp folder. What follows from that, and what it is not:
+    -   Proxy variables (`HTTPS_PROXY`), `NODE_EXTRA_CA_CERTS` and a registry or
+        token set in an `.npmrc` are dropped too, so a registry that needs one of
+        them cannot be used.
+    -   Every `siteFiles` call starts with an empty npm cache and downloads
+        everything again. npm retries a failed request once, not twice.
+    -   A GitHub starter (`https://github.com/…`) still goes through git, which
+        may use the account's SSH keys.
+    -   It is no sandbox: npm runs as the same user, with the same access to the
+        disk and the network.
+-   **`copyStarter`** copies a local starter into the temp folder and reads it
+    from there only, so a link in it cannot lead a read out of that folder.
+    `node_modules` and symlinks are left out of the copy; the starter's folder
+    itself may be a symlink. A downloaded starter is not copied: it lies in a
+    temp folder anyway, and symlinks in it are always removed.
+
+None of the three checks the starter itself: its `dependencies` go to npm as
+they stand, `file:` paths, git and URLs included.
 
 ## Migrating a cloned (legacy) site
 

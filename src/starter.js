@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import fssync from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { npmErrorLines } from '@nera-static/plugin-utils/process'
 import { isPlainObject, isText } from '@nera-static/plugin-utils/values'
 import { runNpmAsync, spawnChild } from './npm.js'
 
@@ -69,13 +70,14 @@ export function starterSource(spec) {
 const STARTER_RETRY =
     'Check the starter name for typos and your network connection, then run `nera new` again.'
 
+// npm's `code E404` and `errno -2` lines, which tell a user nothing.
+const NPM_CODE_LINE = /(?:^| )(?:code|errno) /
+
+// A failed `npm pack` with the first line npm says about it in words.
 const downloadError = (label, npmSpec, err, retry) => {
-    const said = String(err?.stderr ?? '')
-        .split('\n')
-        .find((l) => /^npm (error|ERR!) /.test(l) && !/ (code|errno) |A complete log/.test(l))
+    const said = npmErrorLines(err?.stderr).find((line) => !NPM_CODE_LINE.test(line))
     return new Error(
-        `Could not download ${label} (npm pack ${npmSpec} failed` +
-            `${said ? `: ${said.replace(/^npm (error|ERR!)\s*/, '')}` : ''}). ${retry}`,
+        `Could not download ${label} (npm pack ${npmSpec} failed${said ? `: ${said}` : ''}). ${retry}`,
     )
 }
 
@@ -84,6 +86,17 @@ const downloadError = (label, npmSpec, err, retry) => {
 // It may return its stdout or a promise of it; packStarter awaits either.
 const defaultExec = (cmd, args, options) =>
     cmd === 'npm' ? runNpmAsync(args, options) : spawnChild(cmd, args, options)
+
+// Remove every symlink below `dir`, following none. A registry may serve a
+// tarball that holds some, and reading the README.md or package.json of the
+// unpacked package would follow one to any file of this machine.
+async function removeSymlinks(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name)
+        if (entry.isSymbolicLink()) await fs.rm(file)
+        else if (entry.isDirectory()) await removeSymlinks(file)
+    }
+}
 
 // Download a package or GitHub starter into a temp folder: `npm pack` (with
 // --ignore-scripts, so a git dependency's `prepare` never runs) and `tar`.
@@ -95,8 +108,9 @@ const defaultExec = (cmd, args, options) =>
 // relative paths only: a Git-for-Windows GNU tar reads the `C:` of an absolute
 // Windows path as a remote host. Both children get `env` and `signal`. The
 // temp folder is gone on failure, and `cleanup()` removes it after use. An
-// abort rejects with `signal.reason`, never a download error. Messages go to
-// `log`; `exec` is injectable for tests.
+// abort rejects with `signal.reason`, never a download error. With
+// `dropSymlinks` (fetchStarter; pluginFiles refuses links itself) the unpacked
+// package holds none. Messages go to `log`; `exec` is injectable for tests.
 export async function packStarter(
     npmSpec,
     {
@@ -108,6 +122,7 @@ export async function packStarter(
         env = process.env,
         signal,
         tmpdir = os.tmpdir(),
+        dropSymlinks = false,
     } = {},
 ) {
     signal?.throwIfAborted()
@@ -138,6 +153,7 @@ export async function packStarter(
             env,
             signal,
         })
+        if (dropSymlinks) await removeSymlinks(outDir)
         signal?.throwIfAborted()
         return { dir: path.join(outDir, 'package'), cleanup }
     } catch (err) {
@@ -166,7 +182,7 @@ export async function fetchStarter(
         }
         return { dir, cleanup: async () => {} }
     }
-    return pack(source.spec, { spec, log, env, signal })
+    return pack(source.spec, { spec, log, env, signal, dropSymlinks: true })
 }
 
 // The starter's package.json. Only a package with a `nera.starter` field is a
