@@ -6,23 +6,20 @@ import { resolveSiteModel } from '@nera-static/core'
 import { resolveViewsDir } from '@nera-static/plugin-utils'
 import { pluginPackage } from '@nera-static/plugin-utils/packages'
 import { classifyProject } from './commands/update.js'
-import { runNpmAsync, spawnChild } from './npm.js'
+import { runNpmAsync } from './npm.js'
 import { defaultConfigSource, packageTemplates, readTemplate, templateBin } from './package-reader.js'
-import { packStarter } from './starter.js'
+import {
+    assertLockfileTimeout,
+    codedError,
+    LOCKFILE_FLAGS,
+    packWith,
+    runLockfileStep,
+    serverNpm,
+} from './server-npm.js'
 
 const MANIFEST = 'package.json'
 const LOCKFILE = 'package-lock.json'
 const APP_CONFIG = 'config/app.yaml'
-
-// Add the package to package.json and the lockfile as `npm install <pkg>`
-// does, without installing anything: no package script runs, and npm's audit
-// and funding requests are left out.
-const LOCKFILE_ARGS = ['--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']
-
-// Both streams piped, stdin closed: npm writes nothing to this process's
-// stdout or stderr and cannot wait for an answer, and a failure rejects with
-// what npm printed (spawnChild puts stderr into the error's message).
-const STDIO_PIPED = ['ignore', 'pipe', 'pipe']
 
 // How a failed download ends for a library call: there is no command to run.
 const RETRY_PLUGIN_FILES = 'Check your network connection, then call pluginFiles again.'
@@ -255,16 +252,21 @@ function sitePathOf(dir, target, what) {
 // `npm install <pkg> --package-lock-only` in a folder that holds only the
 // site's package.json and lockfile (D2, D3: no .npmrc, no other file of the
 // site). Returns the new `{ manifest, lock, version }`: both files' bytes and
-// the version npm resolved. An abort rejects with `signal.reason`.
-async function resolvePlugin(dir, pkg, { manifest, lock }, { log, env, signal, execNpm }) {
+// the version npm resolved. An abort rejects with `signal.reason`. With
+// `timeout`, npm gets that many milliseconds, and the error keeps the `code`
+// and the `cause` runLockfileStep gives it.
+async function resolvePlugin(dir, pkg, { manifest, lock }, { log, signal, timeout, ...npm }) {
     await writeInto(dir, MANIFEST, manifest)
     if (lock) await writeInto(dir, LOCKFILE, lock)
     log(`📦 Resolving ${pkg} for ${MANIFEST} and ${LOCKFILE}...`)
+    const args = ['install', pkg, ...LOCKFILE_FLAGS]
     try {
-        await execNpm(['install', pkg, ...LOCKFILE_ARGS], { cwd: dir, stdio: STDIO_PIPED, env, signal })
+        await runLockfileStep(args, { cwd: dir, signal, timeout, ...npm })
     } catch (err) {
         if (signal?.aborted) throw signal.reason
-        throw new Error(`Resolving ${pkg} failed: ${err?.message ?? err}`, { cause: err })
+        const message = `Resolving ${pkg} failed: ${err?.message ?? err}`
+        if (timeout === undefined) throw new Error(message, { cause: err })
+        throw codedError(err?.code, message, { cause: err?.cause ?? err })
     }
     signal?.throwIfAborted()
     let newLock
@@ -272,7 +274,7 @@ async function resolvePlugin(dir, pkg, { manifest, lock }, { log, env, signal, e
         newLock = await fs.readFile(path.join(dir, LOCKFILE))
     } catch {
         throw new Error(
-            `npm wrote no ${LOCKFILE} (\`npm install ${pkg} ${LOCKFILE_ARGS.join(' ')}\`). ` +
+            `npm wrote no ${LOCKFILE} (\`npm ${args.join(' ')}\`). ` +
                 'Check that `package-lock` is not switched off in the npm configuration.',
         )
     }
@@ -349,16 +351,31 @@ async function templateChanges(siteDir, packageDir, name, pkg, present) {
 // `copied | kept | none`, `published | kept | none`, and the files that are
 // new or change as `{ path, content }` (`content` a Buffer): package.json and
 // package-lock.json when npm changed them, the config when copied, then the
-// templates in walkFiles' order. `execNpm(args, options)` and `tmpdir`
-// (default os.tmpdir()) are for tests.
+// templates in walkFiles' order.
+//
+// Two options for a server, both off by default and the same as siteFiles':
+// - `lockfileTimeout`: how many milliseconds the `npm install` step may take.
+//   Past it npm is killed and the promise rejects with `code:
+//   'registry_timeout'`; npm failing there rejects with `code:
+//   'registry_failed'`. With it, every child runs in a process group of its
+//   own. The download has no timeout; `signal` bounds it.
+// - `isolateNpm`: both npm calls get only `PATH` and the registry of `env`,
+//   read no npmrc of the caller, and run and cache inside the working folder.
+//   Whatever else a caller put into `env` to hold npm back (a proxy, git
+//   settings) is gone too.
+//
+// `execNpm(args, options)` and `tmpdir` (default os.tmpdir()) are for tests.
 export async function pluginFiles(spec, options = {}) {
     const {
         log = console.log,
         env = process.env,
         signal,
+        lockfileTimeout,
+        isolateNpm = false,
         execNpm = runNpmAsync,
         tmpdir = os.tmpdir(),
     } = options
+    assertLockfileTimeout(lockfileTimeout)
     const request = await checkRequest(spec, options)
     const { name, pkg, present } = request
     const appConfig = present.has(APP_CONFIG) ? await readBytes(options.read, APP_CONFIG) : null
@@ -368,15 +385,26 @@ export async function pluginFiles(spec, options = {}) {
     try {
         const siteDir = path.join(workDir, 'site')
         await mirrorSkeleton(siteDir, { ...request, appConfig })
-        const resolved = await resolvePlugin(path.join(workDir, 'npm'), pkg, request, { log, env, signal, execNpm })
+        const npm = await serverNpm(workDir, {
+            env,
+            execNpm,
+            group: lockfileTimeout !== undefined,
+            isolate: isolateNpm,
+        })
+        const resolved = await resolvePlugin(path.join(workDir, 'npm'), pkg, request, {
+            log,
+            signal,
+            timeout: lockfileTimeout,
+            env: npm.env,
+            execNpm: npm.execNpm,
+        })
 
-        const { dir: packageDir } = await packStarter(`${pkg}@${resolved.version}`, {
+        const pack = npm.pack ?? packWith(npm)
+        const { dir: packageDir } = await pack(`${pkg}@${resolved.version}`, {
             label: `${pkg}@${resolved.version}`,
             retry: RETRY_PLUGIN_FILES,
             log,
-            exec: (cmd, args, execOptions) =>
-                cmd === 'npm' ? execNpm(args, execOptions) : spawnChild(cmd, args, execOptions),
-            env,
+            env: npm.env,
             signal,
             tmpdir: workDir,
         })

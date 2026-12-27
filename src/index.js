@@ -249,18 +249,35 @@ export function addPlugin(spec, options = {}) {
  * unpacked with `tar`). Nothing is installed and no package code runs: no
  * script, no bin. Nothing else is written to disk.
  *
+ * `lockfileTimeout` and `isolateNpm` are for a server that does this for
+ * others, as for `siteFiles`: each works on its own, both are off by default,
+ * and neither is a sandbox.
+ *
  * @param {string} spec `<name>`, `plugin-<name>` or `@nera-static/plugin-<name>`
  * @param {{ paths: string[], read: (path: string) => string|Buffer|
- *     Promise<string|Buffer>, log?: (line: string) => void,
+ *     Promise<string|Buffer>, lockfileTimeout?: number,
+ *     isolateNpm?: boolean, log?: (line: string) => void,
  *     env?: NodeJS.ProcessEnv, signal?: AbortSignal }} options
  *     `paths` is every file path of the site, relative to its root and
  *     `/`-separated, as GitHub's tree API lists them; `read(path)` returns a
  *     file's text and is asked only for `package.json`, `package-lock.json`
- *     and `config/app.yaml`; `log` receives every progress line (default:
- *     stderr), npm's and tar's output is not shown (a failure's message
- *     carries it); `env` (default process.env) is the environment of every
- *     child; `signal` kills the running child and rejects with
- *     `signal.reason`.
+ *     and `config/app.yaml`; `lockfileTimeout` (milliseconds, a whole number
+ *     from 1 to 2147483647, else a `TypeError`) limits the `npm install` step
+ *     alone; the download is bounded by `signal`. Past it, npm is killed and
+ *     the promise rejects with the `code` `registry_timeout`; npm failing in
+ *     that step rejects with `registry_failed`, npm's reason in the message
+ *     and the child's error as `cause`. It also puts every child in a process
+ *     group of its own, so that the timeout and `signal` end what the child
+ *     started too; `isolateNpm` gives both npm calls an environment of only
+ *     `PATH`, the registry (`npm_config_registry` of `env`) and npm's own
+ *     settings, no user, global or project `.npmrc`, and a cache in the temp
+ *     folder. Everything else in `env` is dropped, also a proxy or git
+ *     settings meant to restrict npm; `log` receives every progress line
+ *     (default: stderr), npm's and tar's output is not shown (a failure's
+ *     message carries it; with `lockfileTimeout`, only the reason); `env`
+ *     (default process.env) is the environment of every child, unless
+ *     `isolateNpm` replaces it; `signal` kills the running child and rejects
+ *     with `signal.reason`.
  * @returns {Promise<{ plugin: string, version: string, config: {
  *     file: string, status: 'copied'|'kept'|'none' },
  *     templates: 'published'|'kept'|'none',

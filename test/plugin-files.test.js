@@ -3,8 +3,12 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import fssync from 'node:fs'
 import os from 'node:os'
+import http from 'node:http'
+import { getEventListeners } from 'node:events'
+import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { pluginFiles, isRegistrySpec } from '../src/plugin-files.js'
+import { isolatedNpmEnv, spawnChild } from '../src/npm.js'
 
 const PKG = '@nera-static/plugin-sitemap'
 const VERSION = '1.2.0'
@@ -629,6 +633,275 @@ describe('pluginFiles leaves no working folder', () => {
         await expect(
             pluginFiles('sitemap', { ...site({ 'package.json': thinManifest() }), execNpm, tmpdir: tmp, log: () => {}, signal: controller.signal }),
         ).rejects.toBe(reason)
+        expect(execNpm).not.toHaveBeenCalled()
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+})
+
+const SECRET = 'caller-token-that-must-stay-behind'
+
+describe('pluginFiles for a server', () => {
+    let bin, server, pids
+
+    beforeEach(async () => {
+        bin = path.join(fixtures, 'bin')
+        await fs.mkdir(bin)
+        pids = []
+    })
+
+    afterEach(async () => {
+        for (const pid of pids) if (isRunning(pid)) process.kill(pid, 'SIGKILL')
+        server?.closeAllConnections()
+        await new Promise((resolve) => (server ? server.close(resolve) : resolve()))
+        server = undefined
+    })
+
+    const isRunning = (pid) => {
+        try {
+            return process.kill(pid, 0)
+        } catch {
+            return false
+        }
+    }
+
+    // An executable `name` on the PATH of `env()` that starts a child, writes
+    // both pids and hangs.
+    const hangingCommand = (name) =>
+        fs.writeFile(
+            path.join(bin, name),
+            `#!${process.execPath}
+            const { spawn } = require('node:child_process')
+            const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' })
+            require('node:fs').writeFileSync(${JSON.stringify(path.join(fixtures, 'pids'))}, process.pid + ' ' + child.pid + '\\n')
+            setInterval(() => {}, 1000)`,
+            { mode: 0o755 },
+        )
+
+    // The pids hangingCommand wrote, once they are there.
+    const startedPids = () =>
+        vi.waitFor(async () => {
+            const text = await fs.readFile(path.join(fixtures, 'pids'), 'utf-8')
+            expect(text).toMatch(/^\d+ \d+\n$/)
+            pids = text.trim().split(' ').map(Number)
+            return pids
+        }, { timeout: 10000 })
+
+    const expectGone = (started) =>
+        vi.waitFor(() => expect(started.filter(isRunning)).toEqual([]), { timeout: 5000 })
+
+    const env = () => ({ PATH: `${bin}${path.delimiter}${process.env.PATH}` })
+
+    // A registry on localhost that answers with `respond`, and what it was asked.
+    const registry = async (respond) => {
+        const requests = []
+        server = http.createServer((request, response) => {
+            requests.push({ url: request.url, headers: request.headers })
+            respond(request, response)
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        return { url: `http://127.0.0.1:${server.address().port}/`, requests }
+    }
+
+    // A registry that has the fixture plugin and a @nera-static/nera, whose
+    // tarball npm never asks for.
+    const pluginRegistry = () => {
+        const tarball = execFileSync('tar', ['-czf', '-', 'package'], { cwd: fixtures })
+        return registry((request, response) => {
+            if (request.url.endsWith('.tgz')) return response.end(tarball)
+            const name = decodeURIComponent(request.url.slice(1))
+            const version = name === PKG ? VERSION : '1.35.1'
+            response.setHeader('content-type', 'application/json')
+            response.end(JSON.stringify({
+                name,
+                'dist-tags': { latest: version },
+                versions: { [version]: { name, version, dist: { tarball: `http://${request.headers.host}/package.tgz` } } },
+            }))
+        })
+    }
+
+    // pluginFiles with real npm unless `options` has an `execNpm`.
+    const run = (options) =>
+        pluginFiles('sitemap', { ...site({ 'package.json': thinManifest() }), tmpdir: tmp, log: () => {}, ...options })
+
+    const failureOf = (options) => run(options).then(() => null, (err) => err)
+
+    // pluginFiles in a process of its own whose env, home and project .npmrc
+    // all hold a token for the registry at `url`: npm gets the real working
+    // directory of the process that starts it. Resolves to the result's files.
+    const pathsWithToken = async (url, options) => {
+        const host = url.replace(/^http:/, '')
+        const home = path.join(fixtures, 'home')
+        const project = path.join(fixtures, 'project')
+        for (const dir of [home, project]) {
+            await fs.mkdir(dir)
+            await fs.writeFile(path.join(dir, '.npmrc'), `${host}:_authToken=${SECRET}\n`)
+        }
+        await fs.writeFile(path.join(project, 'package.json'), '{}')
+        const module = pathToFileURL(path.resolve(import.meta.dirname, '../src/plugin-files.js')).href
+        const code = `
+            import { pluginFiles } from ${JSON.stringify(module)}
+            const { files } = await pluginFiles('sitemap', {
+                ...${JSON.stringify({ ...options, tmpdir: tmp })},
+                paths: ['package.json'],
+                read: () => ${JSON.stringify(JSON.stringify(thinManifest({ dependencies: {} })))},
+                log: () => {},
+            })
+            console.log(JSON.stringify(files.map((file) => file.path)))`
+        return JSON.parse(await spawnChild(process.execPath, ['--input-type=module', '-e', code], {
+            cwd: project,
+            env: {
+                PATH: process.env.PATH,
+                HOME: home,
+                NPM_TOKEN: SECRET,
+                npm_config_registry: url,
+                [`npm_config_${host}:_authToken`]: SECRET,
+            },
+        }))
+    }
+
+    const ALL_FILES = [
+        'package.json',
+        'package-lock.json',
+        'config/sitemap.yaml',
+        'views/vendor/plugin-sitemap/partials/item.pug',
+        'views/vendor/plugin-sitemap/sitemap.pug',
+    ]
+
+    it.each([{}, { lockfileTimeout: 60000 }])(
+        'sends the registry no token of the caller with isolateNpm (and %j)',
+        async (options) => {
+            const { url, requests } = await pluginRegistry()
+            expect(await pathsWithToken(url, { ...options, isolateNpm: true })).toEqual(ALL_FILES)
+
+            // The lockfile step and the download both asked.
+            const asked = requests.map((request) => request.url)
+            expect(asked).toEqual(expect.arrayContaining(['/@nera-static%2fplugin-sitemap', '/package.tgz']))
+            for (const { headers } of requests) {
+                expect(headers.authorization).toBeUndefined()
+                expect(JSON.stringify(headers)).not.toContain(SECRET)
+            }
+            expect(await fs.readdir(tmp)).toEqual([])
+            // npm's cache and logs went to the working folder, not to the home.
+            expect(await fs.readdir(path.join(fixtures, 'home'))).toEqual(['.npmrc'])
+        },
+        60000,
+    )
+
+    it('uses the caller\'s own npm configuration without isolateNpm', async () => {
+        const { url, requests } = await pluginRegistry()
+        expect(await pathsWithToken(url, {})).toEqual(ALL_FILES)
+        for (const { headers } of requests) expect(headers.authorization).toBe(`Bearer ${SECRET}`)
+    }, 60000)
+
+    it('gives both npm calls the isolated env and a folder in the working folder', async () => {
+        const callerEnv = { ...env(), HOME: fixtures, HTTPS_PROXY: 'http://proxy/', npm_config_registry: 'http://mirror/' }
+        const { files } = await run({ execNpm, env: callerEnv, isolateNpm: true })
+
+        expect(files.map((file) => file.path)).toEqual(ALL_FILES)
+        const [install, pack] = execNpm.mock.calls
+        const workDir = path.dirname(install[1].cwd)
+        const scratch = path.join(workDir, '.nera-npm')
+        expect(path.dirname(workDir)).toBe(tmp)
+        expect(install[0].slice(0, 3)).toEqual(['install', '--no-workspaces', PKG])
+        expect(pack[0].slice(0, 3)).toEqual(['pack', '--no-workspaces', `${PKG}@${VERSION}`])
+        expect(pack[1].cwd).toBe(scratch)
+        expect(pack[0].at(-1).startsWith(scratch + path.sep)).toBe(true)
+        for (const [, options] of [install, pack]) expect(options.env).toEqual(isolatedNpmEnv(scratch, callerEnv))
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+
+    it('gives npm the same options as before without either option', async () => {
+        const { signal } = new AbortController()
+        const callerEnv = env()
+        await run({ execNpm, env: callerEnv, signal })
+
+        const [install, pack] = execNpm.mock.calls
+        expect(install[1]).toEqual({
+            cwd: expect.stringMatching(/npm$/),
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: callerEnv,
+            signal,
+        })
+        expect(pack[1]).toEqual({ stdio: 'pipe', env: callerEnv, signal })
+        expect(pack[0].at(-1).startsWith(path.dirname(install[1].cwd) + path.sep)).toBe(true)
+    })
+
+    it('kills npm and its children when the time is up', async () => {
+        await hangingCommand('npm')
+        const running = failureOf({ env: env(), lockfileTimeout: 1500 })
+        const started = await startedPids()
+        expect(await running).toMatchObject({
+            code: 'registry_timeout',
+            message: `Resolving ${PKG} failed: The npm registry did not answer within 1.5 s.`,
+        })
+        await expectGone(started)
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it.each([false, true])('kills tar and its children on abort (isolateNpm: %s)', async (isolateNpm) => {
+        await hangingCommand('tar')
+        const controller = new AbortController()
+        const reason = new Error('stop')
+        const running = failureOf({
+            env: env(),
+            execNpm,
+            isolateNpm,
+            lockfileTimeout: 60000,
+            signal: controller.signal,
+        })
+        const started = await startedPids()
+        // The download lies in the working folder with either setting.
+        expect(await fs.readdir(tmp)).toEqual([expect.stringMatching(/^nera-plugin-files-/)])
+        expect(execNpm.mock.calls[1][0].at(-1).startsWith(tmp + path.sep)).toBe(true)
+        controller.abort(reason)
+        expect(await running).toBe(reason)
+        await expectGone(started)
+        expect(execNpm.mock.calls.map(([, options]) => options.group)).toEqual([true, true])
+        expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it('answers registry_failed with npm\'s reason when the registry fails', async () => {
+        const { url } = await registry((_request, response) => {
+            response.writeHead(500, { 'content-type': 'application/json' })
+            response.end('{"error":"down"}')
+        })
+        const failure = await failureOf({
+            env: { PATH: process.env.PATH, npm_config_registry: url },
+            isolateNpm: true,
+            lockfileTimeout: 60000,
+        })
+        expect(failure.code).toBe('registry_failed')
+        // npm's own lines, without the pointer to its log in the removed folder.
+        // Which of the two packages it asks for first is npm's business.
+        expect(failure.message.replace(/%2f(nera|plugin-sitemap) /, '%2f… ')).toBe(
+            `Resolving ${PKG} failed: npm could not lock the site's dependencies: code E500 ` +
+                `500 Internal Server Error - GET ${url}@nera-static%2f… - down`,
+        )
+        expect(failure.cause).toMatchObject({ code: 1, stderr: expect.stringContaining('npm error code E500') })
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 60000)
+
+    it('keeps the code of an npm that cannot be started', async () => {
+        // No npm in this PATH, and none next to it.
+        expect(await failureOf({ env: { PATH: bin }, lockfileTimeout: 60000 }))
+            .toMatchObject({ code: 'ENOENT', cause: { syscall: 'spawn npm' } })
+    })
+
+    it('gives npm\'s failure no code without lockfileTimeout', async () => {
+        const error = Object.assign(new Error('Command failed'), { code: 1, stderr: 'npm error boom\n' })
+        const failure = await failureOf({ execNpm: fakeNpm({ install: async () => { throw error } }) })
+        expect(failure.message).toBe(`Resolving ${PKG} failed: Command failed`)
+        expect(failure.cause).toBe(error)
+        expect(failure).not.toHaveProperty('code')
+    })
+
+    it.each([0, 1.5, 2 ** 31, '1000', null])('refuses the lockfileTimeout %s before it reads the site', async (lockfileTimeout) => {
+        const options = site({ 'package.json': thinManifest() })
+        const failure = await failureOf({ ...options, execNpm, lockfileTimeout })
+        expect(failure).toBeInstanceOf(TypeError)
+        expect(failure.message).toMatch(/^lockfileTimeout must be a whole number of milliseconds/)
+        expect(options.read).not.toHaveBeenCalled()
         expect(execNpm).not.toHaveBeenCalled()
         expect(await fs.readdir(tmp)).toEqual([])
     })

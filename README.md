@@ -475,7 +475,8 @@ if (hasErrors(results)) console.error(results)
     and `signal` work as for `createSite`: the environment of both children,
     and an `AbortSignal` that kills the running child and rejects with
     `signal.reason`.
--   `pluginFiles(spec, { paths, read, log, env, signal })` — the file changes
+-   `pluginFiles(spec, { paths, read, lockfileTimeout, isolateNpm, log, env, signal })`
+    — the file changes
     `addPlugin` would make, for a caller that has no site folder. The site is
     `paths` (every file path, relative to its root and `/`-separated, as
     GitHub's tree API lists them) and `read(path)` (a file's text, asked only
@@ -496,7 +497,9 @@ if (hasErrors(results)) console.error(results)
     without the site's `.npmrc`) and downloads that version
     (`npm pack --ignore-scripts`) in a folder under the OS temp folder that
     is removed before the promise settles; nothing is installed, no package
-    code runs, and nothing goes to stdout.
+    code runs, and nothing goes to stdout. `lockfileTimeout` and `isolateNpm`,
+    both off by default, are for a server; see
+    [`pluginFiles` on a server](#pluginfiles-on-a-server).
 -   `validate({ cwd })` and `check({ cwd })` — `nera validate` and `nera check`
     for the site in `cwd`, returning the validator's records (the `results` of
     the JSON above). `check` throws when there is no build yet. `hasErrors(results)`
@@ -662,6 +665,23 @@ const { files } = await siteFiles('my-site', {
 
 None of the three checks the starter itself: its `dependencies` go to npm as
 they stand, `file:` paths, git and URLs included.
+
+### `pluginFiles` on a server
+
+`pluginFiles` takes two of these options, `lockfileTimeout` and `isolateNpm`.
+They work as for `siteFiles`, with these differences:
+
+-   **`lockfileTimeout`** limits the step in which npm resolves the plugin
+    (`npm install <pkg> --package-lock-only`). The plugin's download after it is
+    bounded by `signal` only. When npm fails or runs out of time in that step,
+    the message starts with `Resolving <pkg> failed: ` and the error keeps its
+    `code`: `registry_timeout`, `registry_failed`, or `ENOENT` for an npm that
+    cannot be started, with the child's own error as `cause` for the last two.
+-   **`isolateNpm`** covers both npm calls, the resolving and the download. It
+    takes only `PATH` and the registry from `env`. **Do not turn it on when you
+    use `env` to restrict npm**, for example with a dead proxy that lets npm reach
+    the registry only, or with git settings that switch git off: those variables
+    are dropped like all others, and the restriction with them.
 
 ## Migrating a cloned (legacy) site
 

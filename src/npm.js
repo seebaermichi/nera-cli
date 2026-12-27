@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import path from 'node:path'
-import { killTree } from '@nera-static/plugin-utils/process'
+import { killSurvivors, killTree } from '@nera-static/plugin-utils/process'
 
 // Characters cmd.exe cannot carry inside a double-quoted argument: a quote
 // ends it, `%` expands a variable even inside quotes, and a line break or NUL
@@ -59,20 +59,6 @@ export function runNpm(
 const GROUP_GRACE_MS = 1000
 const GROUP_POLL_MS = 10
 
-// SIGKILL for what an exited child left behind in its process group; false
-// when nothing is left. killTree leaves such a child alone, because its pid may
-// have been given away. Here it cannot have been: a group's id is not reused
-// while the group has a member, and the first call comes with the exit itself.
-// Windows has no groups, so what outlives the child there is not found.
-function killSurvivors(pid) {
-    if (process.platform === 'win32') return false
-    try {
-        return process.kill(-pid, 'SIGKILL')
-    } catch {
-        return false
-    }
-}
-
 // The `group` half of spawnChild. An abort kills the child's whole group. Once
 // the child has exited, whatever is left of the group is killed too, and
 // `ended(code, killedBy, aborted)` is called when the group is gone and the
@@ -100,7 +86,7 @@ function superviseGroup(child, signal, { failed, ended }) {
         let survivors = true
         const settleOnceGone = () => {
             // Never again after the group was seen gone: its id is free then.
-            survivors = survivors && killSurvivors(child.pid)
+            survivors = survivors && killSurvivors(child)
             if ((survivors || !closed) && performance.now() < deadline) {
                 setTimeout(settleOnceGone, GROUP_POLL_MS)
                 return

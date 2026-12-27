@@ -13,10 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     -   `lockfileTimeout` (milliseconds) limits the step in which npm resolves the lockfile. Past it, npm is killed and the promise rejects with the `code` `registry_timeout`; npm failing in that step rejects with `registry_failed`, npm's reason in the message (at most 300 characters, without the path of its debug log) and the child's error as `cause`. Every child then runs in a process group of its own, so the timeout and `signal` also end what npm started. A starter download is not covered by the timeout, only by `signal`.
     -   `isolateNpm` runs every npm call with an environment of only `PATH`, the registry (`npm_config_registry`) and npm's own settings, without the user's, the global or a project's `.npmrc`, and with npm's cache in the temp folder. Proxy variables are dropped too, and a GitHub starter may still use git and the account's SSH keys.
     -   `copyStarter` reads a local starter from a copy in the temp folder, made without its `node_modules` and symlinks.
+-   `pluginFiles` takes `lockfileTimeout` and `isolateNpm` too, also off by default. The timeout limits the step in which npm resolves the plugin, not its download, and that step's errors keep their `code` behind `Resolving <pkg> failed: …`. `isolateNpm` takes only `PATH` and the registry from `env`, so leave it off when `env` is what restricts npm (a proxy, git settings).
 
 ### Changed
 
--   `@nera-static/plugin-utils` is now `^1.16.0`; its `npmErrorLines` also finds the reason a failed starter download names.
+-   `@nera-static/plugin-utils` is now `^1.17.0`; its `npmErrorLines` also finds the reason a failed starter download names.
 
 ### Security
 
