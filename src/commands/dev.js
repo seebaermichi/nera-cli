@@ -53,10 +53,9 @@ export async function runDev(args = []) {
 }
 
 // The server of `nera dev`: `startServer` without Vite's file watcher. run()
-// deletes and rewrites public/, Vite's root, and the watcher sends reloads in
-// the middle of that. A tab that follows one can land on the empty 404 of a
-// page not written yet, which has no Vite client and so misses every later
-// reload.
+// changes public/, Vite's root, file by file, and the watcher sends a reload
+// for the first ones already. A tab that follows it can load a page from before
+// the build with a stylesheet from after it, and is reloaded again and again.
 export const startDevServer = (port, open, options) =>
     startServer(port, open, { ...options, watch: false })
 
@@ -74,9 +73,9 @@ export function reloadBrowser(server) {
 // mid-build coalesce into one re-run. `afterBuild` runs after every build,
 // failed ones included; `onBuilt` (the browser reload) only after a build
 // that resolved, never before or in parallel with it, and not when a re-run
-// follows at once: that one deletes public/ while the tab is loading. A failed
-// build leaves the browser alone — the terminal shows the error, the next good
-// build reloads.
+// follows at once: that one changes public/ while the tab is loading, and
+// reloads when it is done. A failed build leaves the browser alone — the
+// terminal shows the error, the next good build reloads.
 export function createRebuilder({
     build,
     afterBuild = () => {},
