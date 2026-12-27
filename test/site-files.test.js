@@ -3,6 +3,7 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import http from 'node:http'
+import { getEventListeners } from 'node:events'
 import { pathToFileURL } from 'node:url'
 import { siteFiles as siteFilesFromApi } from '@nera-static/nera'
 import { siteFiles } from '../src/site-files.js'
@@ -567,4 +568,269 @@ describe('siteFiles with copyStarter', () => {
         expect(copy.mock.calls.filter(([, to]) => String(to).endsWith('.nera-starter'))).toEqual([])
         expect(await fs.readdir(tmp)).toEqual([])
     })
+})
+
+describe('siteFiles with lockfileTimeout', () => {
+    let bin, server, pids
+
+    beforeEach(async () => {
+        bin = path.join(sites, 'bin')
+        await fs.mkdir(bin)
+        pids = []
+    })
+
+    afterEach(async () => {
+        for (const pid of pids) if (isRunning(pid)) process.kill(pid, 'SIGKILL')
+        server?.closeAllConnections()
+        await new Promise((resolve) => (server ? server.close(resolve) : resolve()))
+        server = undefined
+    })
+
+    const isRunning = (pid) => {
+        try {
+            return process.kill(pid, 0)
+        } catch {
+            return false
+        }
+    }
+
+    const readPids = async () => {
+        const text = await fs.readFile(path.join(sites, 'pids'), 'utf-8').catch(() => '')
+        return text.endsWith('\n') ? text.trim().split(' ').map(Number) : []
+    }
+
+    // The pids fakeCommand wrote, once they are there.
+    const startedPids = async () => {
+        await vi.waitFor(async () => expect(await readPids()).toHaveLength(2), { timeout: 10000 })
+        pids = await readPids()
+        return pids
+    }
+
+    const expectGone = (started) =>
+        vi.waitFor(() => expect(started.filter(isRunning)).toEqual([]), { timeout: 5000 })
+
+    // An executable `name` on the PATH of `env()` that answers `--version` like
+    // npm; for anything else it starts a child, writes both pids and runs `then`.
+    const fakeCommand = (name, then) =>
+        fs.writeFile(
+            path.join(bin, name),
+            `#!${process.execPath}
+            if (process.argv[2] === '--version') {
+                console.log('10.9.2')
+            } else {
+                const { spawn } = require('node:child_process')
+                const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' })
+                require('node:fs').writeFileSync(${JSON.stringify(path.join(sites, 'pids'))}, process.pid + ' ' + child.pid + '\\n')
+                ${then}
+            }`,
+            { mode: 0o755 },
+        )
+
+    const HANG = 'setInterval(() => {}, 1000)'
+
+    const env = () => ({ PATH: `${bin}${path.delimiter}${process.env.PATH}` })
+
+    // A registry on localhost that answers with `respond`, and what it was asked.
+    const registry = async (respond) => {
+        const requests = []
+        server = http.createServer((request, response) => {
+            requests.push(request.url)
+            respond(response)
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        const url = `http://127.0.0.1:${server.address().port}/`
+        return { url, requests, env: { PATH: process.env.PATH, npm_config_registry: url } }
+    }
+
+    const openConnections = () =>
+        new Promise((resolve, reject) => {
+            server.getConnections((err, count) => (err ? reject(err) : resolve(count)))
+        })
+
+    const failureOf = (options) =>
+        quiet('my-site', options).then(() => null, (err) => err)
+
+    // An npm whose lockfile step ends with what `end(signal)` rejects with.
+    const failingNpm = (end) => async (args, { signal }) =>
+        args[0] === '--version' ? '10.9.2\n' : end(signal)
+
+    const npmFailure = (stderr, code = 1) =>
+        Object.assign(new Error('Command failed'), { code, signal: null, stdout: '', stderr })
+
+    const aborted = (signal) =>
+        new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+
+    it('kills npm and its children when the time is up', async () => {
+        await fakeCommand('npm', HANG)
+        const running = failureOf({ env: env(), lockfileTimeout: 1500 })
+        const started = await startedPids()
+        const failure = await running
+        expect(failure).toMatchObject({
+            code: 'registry_timeout',
+            message: 'The npm registry did not answer within 1.5 s.',
+        })
+        await expectGone(started)
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it('kills npm and its children on abort, rejecting with the signal\'s reason', async () => {
+        await fakeCommand('npm', HANG)
+        const controller = new AbortController()
+        const reason = new Error('stop')
+        const running = failureOf({ env: env(), lockfileTimeout: 60000, signal: controller.signal })
+        const started = await startedPids()
+        controller.abort(reason)
+        expect(await running).toBe(reason)
+        await expectGone(started)
+        expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it('kills what an npm that failed left behind', async () => {
+        await fakeCommand('npm', 'process.stderr.write("npm error boom\\n", () => process.exit(1))')
+        const failure = await failureOf({ env: env(), lockfileTimeout: 60000 })
+        expect(failure).toMatchObject({
+            code: 'registry_failed',
+            message: 'npm could not lock the site\'s dependencies: boom',
+            cause: { code: 1, stderr: 'npm error boom\n' },
+        })
+        await expectGone(await startedPids())
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it.each([false, true])('kills tar and its children on abort (isolateNpm: %s)', async (isolateNpm) => {
+        await fakeCommand('tar', HANG)
+        const calls = []
+        const execNpm = async (args, options) => {
+            calls.push({ command: args[0], group: options.group })
+            if (args[0] === '--version') return '10.9.2\n'
+            await fs.writeFile(path.join(args.at(-1), 'starter.tgz'), '')
+            return ''
+        }
+        const controller = new AbortController()
+        const reason = new Error('stop')
+        const running = failureOf({
+            env: env(),
+            execNpm,
+            isolateNpm,
+            starter: 'minimal',
+            lockfileTimeout: 60000,
+            signal: controller.signal,
+        })
+        const started = await startedPids()
+        controller.abort(reason)
+        expect(await running).toBe(reason)
+        await expectGone(started)
+        expect(calls).toEqual([
+            { command: '--version', group: true },
+            { command: 'pack', group: true },
+        ])
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 20000)
+
+    it('answers registry_timeout when the registry never answers, and leaves no connection open', async () => {
+        const { requests, env: npmEnv } = await registry(() => {})
+        const failure = await failureOf({ env: npmEnv, isolateNpm: true, lockfileTimeout: 3000 })
+        expect(failure).toMatchObject({
+            code: 'registry_timeout',
+            message: 'The npm registry did not answer within 3 s.',
+        })
+        expect(requests.length).toBeGreaterThan(0)
+        await vi.waitFor(async () => expect(await openConnections()).toBe(0))
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 30000)
+
+    it('answers registry_failed with npm\'s reason when the registry fails', async () => {
+        const { url, requests, env: npmEnv } = await registry((response) => {
+            response.writeHead(500, { 'content-type': 'application/json' })
+            response.end('{"error":"down"}')
+        })
+        const failure = await failureOf({ env: npmEnv, isolateNpm: true, lockfileTimeout: 60000 })
+        expect(failure.code).toBe('registry_failed')
+        // npm's own lines, without the pointer to its log in the removed folder.
+        expect(failure.message).toBe(
+            'npm could not lock the site\'s dependencies: code E500 ' +
+                `500 Internal Server Error - GET ${url}@nera-static%2fnera - down`,
+        )
+        expect(failure.cause.code).toBe(1)
+        expect(requests.length).toBeGreaterThan(0)
+        expect(await fs.readdir(tmp)).toEqual([])
+    }, 60000)
+
+    it('repeats at most three lines and 300 characters of npm\'s reason', async () => {
+        const reasonOf = async (error) => {
+            const execNpm = failingNpm(async () => { throw error })
+            const { code, message, cause } = await failureOf({ execNpm, lockfileTimeout: 60000 })
+            expect({ code, cause }).toEqual({ code: 'registry_failed', cause: error })
+            return message.replace('npm could not lock the site\'s dependencies: ', '')
+        }
+        expect(await reasonOf(npmFailure(`npm error ${'x'.repeat(400)}`))).toBe('x'.repeat(300))
+        expect(await reasonOf(npmFailure('npm error a\nnpm error b\nnpm error c\nnpm error d'))).toBe('a b c')
+        expect(await reasonOf(npmFailure('', 7))).toBe('npm exited with code 7.')
+        expect(await reasonOf(Object.assign(npmFailure('', null), { signal: 'SIGKILL' }))).toBe('npm was killed by SIGKILL.')
+    })
+
+    it('keeps the error of an npm that cannot be started', async () => {
+        // No npm in this PATH, and none next to it.
+        expect(await failureOf({ env: { PATH: bin }, lockfileTimeout: 60000 }))
+            .toMatchObject({ code: 'ENOENT', syscall: 'spawn npm' })
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+
+    it('rejects with the caller\'s reason when an abort follows the timeout', async () => {
+        const controller = new AbortController()
+        const reason = new Error('stop')
+        const execNpm = failingNpm(async (signal) => {
+            await aborted(signal)
+            controller.abort(reason)
+            throw signal.reason
+        })
+        expect(await failureOf({ execNpm, lockfileTimeout: 20, signal: controller.signal })).toBe(reason)
+    })
+
+    it('reports npm\'s own failure when npm ended before the timeout reached it', async () => {
+        const execNpm = failingNpm(async (signal) => {
+            await aborted(signal)
+            throw npmFailure('npm error code E500')
+        })
+        expect(await failureOf({ execNpm, lockfileTimeout: 20 })).toMatchObject({ code: 'registry_failed' })
+    })
+
+    it('gives the same set as without it, and leaves no timer or listener', async () => {
+        const set = vi.spyOn(globalThis, 'setTimeout')
+        const clear = vi.spyOn(globalThis, 'clearTimeout')
+        const { signal } = new AbortController()
+        const { execNpm } = fakeNpm()
+        const lockfileTimeout = 2 ** 31 - 1
+        const timed = await quiet('my-site', { execNpm, signal, lockfileTimeout })
+        const timer = set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === lockfileTimeout)].value
+        expect(clear).toHaveBeenCalledWith(timer)
+        expect(getEventListeners(signal, 'abort')).toEqual([])
+        expect(timed).toEqual(await quiet('my-site', { execNpm }))
+    })
+
+    it('leaves the child\'s own error alone without the option', async () => {
+        await fs.writeFile(
+            path.join(bin, 'npm'),
+            `#!${process.execPath}
+            if (process.argv[2] === '--version') console.log('10.9.2')
+            else process.stderr.write('npm error boom\\n', () => process.exit(1))`,
+            { mode: 0o755 },
+        )
+        const failure = await failureOf({ env: env() })
+        expect(failure).toMatchObject({ code: 1, stderr: 'npm error boom\n' })
+        expect(failure.message).toMatch(/^Command failed: npm install /)
+    })
+
+    it.each([0, -1, 1.5, 2 ** 31, NaN, Infinity, '1000', null])(
+        'refuses %s before anything is written or run',
+        async (lockfileTimeout) => {
+            const execNpm = vi.fn()
+            const failure = await failureOf({ execNpm, lockfileTimeout })
+            expect(failure).toBeInstanceOf(TypeError)
+            expect(failure.message).toMatch(/^lockfileTimeout must be a whole number of milliseconds/)
+            expect(execNpm).not.toHaveBeenCalled()
+            expect(await fs.readdir(tmp)).toEqual([])
+        },
+    )
 })

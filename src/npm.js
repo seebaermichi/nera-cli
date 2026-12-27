@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import path from 'node:path'
+import { killTree } from '@nera-static/plugin-utils/process'
 
 // Characters cmd.exe cannot carry inside a double-quoted argument: a quote
 // ends it, `%` expands a variable even inside quotes, and a line break or NUL
@@ -53,6 +54,65 @@ export function runNpm(
     )
 }
 
+// `group` of spawnChild: how long after the child's exit it may take until its
+// output is closed and its group is gone, and how often that is looked at.
+const GROUP_GRACE_MS = 1000
+const GROUP_POLL_MS = 10
+
+// SIGKILL for what an exited child left behind in its process group; false
+// when nothing is left. killTree leaves such a child alone, because its pid may
+// have been given away. Here it cannot have been: a group's id is not reused
+// while the group has a member, and the first call comes with the exit itself.
+// Windows has no groups, so what outlives the child there is not found.
+function killSurvivors(pid) {
+    if (process.platform === 'win32') return false
+    try {
+        return process.kill(-pid, 'SIGKILL')
+    } catch {
+        return false
+    }
+}
+
+// The `group` half of spawnChild. An abort kills the child's whole group. Once
+// the child has exited, whatever is left of the group is killed too, and
+// `ended(code, killedBy, aborted)` is called when the group is gone and the
+// output closed, at the latest GROUP_GRACE_MS after the exit: a process that
+// left the group can hold the output open for as long as it likes. `aborted`
+// is the state at the exit, so an abort that comes later changes nothing.
+// `failed(err)` is called for a child that could not be started.
+function superviseGroup(child, signal, { failed, ended }) {
+    const onAbort = () => killTree(child)
+    const stopListening = () => signal?.removeEventListener('abort', onAbort)
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    let closed = false
+    child.on('close', () => (closed = true))
+    child.on('error', (err) => {
+        // With a pid it did start, and only a kill failed: its exit decides.
+        if (child.pid !== undefined) return
+        stopListening()
+        failed(err)
+    })
+    child.on('exit', (code, killedBy) => {
+        stopListening()
+        const aborted = signal?.aborted ?? false
+        const deadline = performance.now() + GROUP_GRACE_MS
+        let survivors = true
+        const settleOnceGone = () => {
+            // Never again after the group was seen gone: its id is free then.
+            survivors = survivors && killSurvivors(child.pid)
+            if ((survivors || !closed) && performance.now() < deadline) {
+                setTimeout(settleOnceGone, GROUP_POLL_MS)
+                return
+            }
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+            ended(code, killedBy, aborted)
+        }
+        settleOnceGone()
+    })
+}
+
 // Run one child without blocking the event loop: `spawn`'s own `signal` kills
 // it on abort. Resolves to its stdout (a string; '' when stdout is not piped).
 // A non-zero exit rejects with an error carrying `code`, `stdout` and `stderr`,
@@ -60,10 +120,15 @@ export function runNpm(
 // An abort, also one before the start, rejects with `signal.reason` once the
 // child has exited, so nothing it writes outlives the promise. `env` defaults
 // to process.env; `shell` is for npm.cmd on win32 only (see npmCommand).
+// `group` (default off) is for a caller without a terminal, such as a server:
+// the child gets a process group of its own on POSIX, an abort kills everything
+// it started (killTree), and what it leaves behind when it exits is killed
+// before the promise settles (superviseGroup). A terminal's Ctrl-C does not
+// reach such a group, hence not the default.
 export function spawnChild(
     file,
     args,
-    { cwd, env = process.env, stdio = 'pipe', signal, shell = false } = {},
+    { cwd, env = process.env, stdio = 'pipe', signal, shell = false, group = false } = {},
 ) {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
@@ -78,7 +143,15 @@ export function spawnChild(
         }
         let child
         try {
-            child = spawn(file, args, { cwd, env, stdio, shell, signal, windowsHide: true })
+            child = spawn(file, args, {
+                cwd,
+                env,
+                stdio,
+                shell,
+                windowsHide: true,
+                // `detached` makes the group; on Windows it would open a console.
+                ...(group ? { detached: process.platform !== 'win32' } : { signal }),
+            })
         } catch (err) {
             settle(reject, err)
             return
@@ -87,16 +160,8 @@ export function spawnChild(
         let stderr = ''
         child.stdout?.setEncoding('utf-8').on('data', (chunk) => (stdout += chunk))
         child.stderr?.setEncoding('utf-8').on('data', (chunk) => (stderr += chunk))
-        // On abort spawn emits an AbortError here; wait for `exit` instead,
-        // which a grandchild holding the pipes open cannot delay.
-        child.on('error', (err) => {
-            if (!signal?.aborted) settle(reject, err)
-        })
-        child.on('exit', () => {
-            if (signal?.aborted) settle(reject, signal.reason)
-        })
-        child.on('close', (code, killedBy) => {
-            if (signal?.aborted) return settle(reject, signal.reason)
+        const ended = (code, killedBy, aborted) => {
+            if (aborted) return settle(reject, signal.reason)
             if (code === 0) return settle(resolve, stdout)
             const err = new Error(
                 `Command failed: ${[file, ...args].join(' ')}` +
@@ -105,12 +170,25 @@ export function spawnChild(
             )
             Object.assign(err, { code, signal: killedBy, stdout, stderr })
             settle(reject, err)
+        }
+        if (group) {
+            superviseGroup(child, signal, { failed: (err) => settle(reject, err), ended })
+            return
+        }
+        // On abort spawn emits an AbortError here; wait for `exit` instead,
+        // which a grandchild holding the pipes open cannot delay.
+        child.on('error', (err) => {
+            if (!signal?.aborted) settle(reject, err)
         })
+        child.on('exit', () => {
+            if (signal?.aborted) settle(reject, signal.reason)
+        })
+        child.on('close', (code, killedBy) => ended(code, killedBy, signal?.aborted))
     })
 }
 
 // runNpm without blocking: npm through npmCommand (npm.cmd on win32) and
-// spawnChild, with spawnChild's options (cwd, env, stdio, signal) and result.
+// spawnChild, with spawnChild's options (cwd, env, stdio, signal, group) and result.
 // `platform` and `spawn` are injectable for tests.
 export function runNpmAsync(
     args,

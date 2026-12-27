@@ -5,6 +5,8 @@ import fssync from 'node:fs'
 import os from 'node:os'
 import { npmCommand, runNpm, runNpmAsync, spawnChild } from '../src/npm.js'
 import { isolatedNpmEnv } from '../src/npm.js'
+import { getEventListeners } from 'node:events'
+import { afterEach, beforeEach } from 'vitest'
 
 describe('npmCommand', () => {
     it('leaves npm and its arguments untouched on posix, without a shell', () => {
@@ -253,4 +255,95 @@ describe('isolatedNpmEnv', () => {
         expect(isolatedNpmEnv(scratch, env, 'win32').PATH).toBe(`${nodeDir}${path.delimiter}C:\\shim`)
         expect(isolatedNpmEnv(scratch, env, 'linux').PATH).toBe(nodeDir)
     })
+})
+
+describe('spawnChild with group', () => {
+    let dir, pids
+
+    beforeEach(async () => {
+        dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nera-group-'))
+        pids = []
+    })
+
+    afterEach(async () => {
+        for (const pid of pids) if (isRunning(pid)) process.kill(pid, 'SIGKILL')
+        await fs.rm(dir, { recursive: true, force: true })
+    })
+
+    const isRunning = (pid) => {
+        try {
+            return process.kill(pid, 0)
+        } catch {
+            return false
+        }
+    }
+
+    // A node child that starts a grandchild which never ends by itself, writes
+    // the grandchild's pid to a file, and then runs `then`.
+    const withGrandchild = (then, { stdio = 'inherit', detached = false } = {}) => {
+        const pidFile = path.join(dir, 'pid')
+        return {
+            command: node(`
+                const { spawn } = require("node:child_process")
+                const options = ${JSON.stringify({ stdio, detached })}
+                const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options)
+                require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, child.pid + "\\n")
+                ${then}`),
+            grandchild: async () => {
+                await waitFor(() => fssync.existsSync(pidFile) && fssync.readFileSync(pidFile, 'utf-8').endsWith('\n'))
+                const pid = Number(fssync.readFileSync(pidFile, 'utf-8'))
+                pids.push(pid)
+                return pid
+            },
+        }
+    }
+
+    it('answers like the default: stdout, a non-zero exit, a missing command', async () => {
+        const group = true
+        await expect(spawnChild(...node('process.stdout.write("hello")'), { group })).resolves.toBe('hello')
+        await expect(spawnChild(...node('process.stderr.write("boom"); process.exit(3)'), { group }))
+            .rejects.toMatchObject({ code: 3, signal: null, stderr: 'boom' })
+        await expect(spawnChild('nera-no-such-command-xyz', [], { group })).rejects.toMatchObject({ code: 'ENOENT' })
+        const signal = AbortSignal.abort()
+        await expect(spawnChild(...node(''), { group, signal })).rejects.toBe(signal.reason)
+    })
+
+    it('keeps all of a long output', async () => {
+        const out = await spawnChild(...node('process.stdout.write("x".repeat(500000))'), { group: true })
+        expect(out.length).toBe(500000)
+    })
+
+    it('kills the child and what it started on abort, and rejects with the abort reason', async () => {
+        const { command, grandchild } = withGrandchild('setInterval(() => {}, 1000)')
+        const controller = new AbortController()
+        const running = spawnChild(...command, { group: true, signal: controller.signal })
+        const pid = await grandchild()
+        const reason = new Error('stop')
+        controller.abort(reason)
+        await expect(running).rejects.toBe(reason)
+        await waitFor(() => !isRunning(pid))
+        expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+    }, 15000)
+
+    it.each([
+        ['that holds its output open', 'inherit'],
+        ['that holds nothing of it', 'ignore'],
+    ])('kills what a child that has exited left behind, one %s', async (_title, stdio) => {
+        const { command, grandchild } = withGrandchild('process.stdout.write("done", () => process.exit(0))', { stdio })
+        const signal = new AbortController().signal
+        await expect(spawnChild(...command, { group: true, signal })).resolves.toBe('done')
+        const pid = await grandchild()
+        await waitFor(() => !isRunning(pid))
+        expect(getEventListeners(signal, 'abort')).toEqual([])
+    }, 15000)
+
+    it('does not wait for the output of a process that left the group', async () => {
+        const { command, grandchild } = withGrandchild(
+            'process.stdout.write("done", () => process.exit(0))',
+            { detached: true },
+        )
+        await expect(spawnChild(...command, { group: true })).resolves.toBe('done')
+        // Out of reach, and still running: only the wait for it has a limit.
+        expect(isRunning(await grandchild())).toBe(true)
+    }, 15000)
 })

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { walkFiles } from '@nera-static/plugin-utils/files'
+import { npmErrorLines } from '@nera-static/plugin-utils/process'
 import { isolatedNpmEnv, runNpmAsync, spawnChild } from './npm.js'
 import {
     assertNpmCanInstall,
@@ -37,6 +38,13 @@ const STDIO_PIPED = ['ignore', 'pipe', 'pipe']
 // How the npm refusal ends for a library call: there is no `nera new` to run.
 const RETRY_SITE_FILES = 'call siteFiles again'
 
+// setTimeout's limit: past it Node fires after 1 ms instead.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1
+
+// How much of npm's own error a `registry_failed` message repeats.
+const MAX_REASON_LINES = 3
+const MAX_REASON_LENGTH = 300
+
 // A new site as a set of files instead of a folder: createSite's code path,
 // the one of `nera new`, runs in a folder of its own under the OS temp
 // folder (writeSite: createSite without its closing lines, which name a
@@ -61,7 +69,14 @@ const RETRY_SITE_FILES = 'call siteFiles again'
 // console.log), none of them about a folder to work in; `env` reaches every
 // child, and `signal` kills the running one and rejects with `signal.reason`.
 //
-// Two options for a server that builds sites for others, both off by default:
+// Three options for a server that builds sites for others, all off by default:
+// - `lockfileTimeout`: how many milliseconds the lockfile step may take. Past
+//   it npm is killed and the promise rejects with `code: 'registry_timeout'`;
+//   npm failing there rejects with `code: 'registry_failed'`, npm's reason in
+//   the message and the child's error as `cause`. With it, every child runs in
+//   a process group of its own, and the timeout, `signal` and the child's own
+//   exit end everything that child started (spawnChild's `group`). A starter
+//   download has no timeout; `signal` bounds it.
 // - `isolateNpm`: every npm call (the version check, `npm pack`, the lockfile
 //   step) gets only `PATH` and the registry of `env`, reads no npmrc of the
 //   caller, and runs and caches inside the working folder.
@@ -78,6 +93,7 @@ export async function siteFiles(projectName, options = {}) {
         name,
         lang,
         lockfile = true,
+        lockfileTimeout,
         isolateNpm = false,
         copyStarter = false,
         log = console.log,
@@ -96,14 +112,21 @@ export async function siteFiles(projectName, options = {}) {
                 '`npm install`. Use a starter, or createSite with `theme`.',
         )
     }
+    if (lockfileTimeout !== undefined && !isTimeout(lockfileTimeout)) {
+        throw new TypeError(
+            `lockfileTimeout must be a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}.`,
+        )
+    }
     validateProjectName(projectName)
     signal?.throwIfAborted()
 
     const workDir = await fs.mkdtemp(path.join(tmpdir, 'nera-site-files-'))
     try {
+        const group = lockfileTimeout !== undefined
+        const plain = group ? groupedNpm({ env, execNpm }) : { env, execNpm }
         const npm = isolateNpm
-            ? await isolatedNpm(path.join(workDir, NPM_SCRATCH), { env, execNpm })
-            : { env, execNpm }
+            ? await isolatedNpm(path.join(workDir, NPM_SCRATCH), { ...plain, group })
+            : plain
         if (lockfile) {
             assertNpmCanInstall(
                 await probeNpmVersion(npm.execNpm, { env: npm.env, signal }),
@@ -136,7 +159,7 @@ export async function siteFiles(projectName, options = {}) {
                 return { ...fetched, dir: copy }
             },
         })
-        if (lockfile) await writeLockfile(dir, { log, signal, ...npm })
+        if (lockfile) await writeLockfile(dir, { log, signal, timeout: lockfileTimeout, ...npm })
 
         const files = []
         for (const file of walkFiles(dir, { dotfiles: true, relative: true })) {
@@ -152,14 +175,37 @@ export async function siteFiles(projectName, options = {}) {
     }
 }
 
+const isTimeout = (ms) => Number.isInteger(ms) && ms >= 1 && ms <= MAX_TIMEOUT_MS
+
+// fetchStarter's `pack` with an npm of our own: packStarter, its `npm` calls
+// through `execNpm` and its `tar` in a process group with `group`. `tmpdir` is
+// packStarter's.
+const packWith = ({ execNpm, group, tmpdir }) => (npmSpec, options) =>
+    packStarter(npmSpec, {
+        ...options,
+        tmpdir,
+        exec: (cmd, args, execOptions) =>
+            cmd === 'npm'
+                ? execNpm(args, execOptions)
+                : spawnChild(cmd, args, { ...execOptions, group }),
+    })
+
+// npm for `lockfileTimeout`, as `{ env, execNpm, pack }`: every call in a
+// process group of its own, a starter download included.
+function groupedNpm({ env, execNpm }) {
+    const groupedExec = (args, options) => execNpm(args, { ...options, group: true })
+    return { env, execNpm: groupedExec, pack: packWith({ execNpm: groupedExec, group: true }) }
+}
+
 // npm for `isolateNpm`, as `{ env, execNpm, pack }`: the environment that hides
 // the caller, an `execNpm` that always passes it, and fetchStarter's `pack`
 // that downloads and unpacks in `scratch`. Without a `cwd` of its own a call
 // runs in `scratch`, never in process.cwd(), whose .npmrc npm would read; the
 // package.json there makes it npm's project. `--no-workspaces` keeps npm from
 // looking further up for a workspace root around the working folder, whose
-// .npmrc it would read; npm knows that switch on the command line only.
-async function isolatedNpm(scratch, { env, execNpm }) {
+// .npmrc it would read; npm knows that switch on the command line only. `group`
+// is packWith's.
+async function isolatedNpm(scratch, { env, execNpm, group }) {
     await fs.mkdir(scratch)
     await fs.writeFile(path.join(scratch, 'package.json'), '{}\n')
     const npmEnv = isolatedNpmEnv(scratch, env)
@@ -168,15 +214,7 @@ async function isolatedNpm(scratch, { env, execNpm }) {
     return {
         env: npmEnv,
         execNpm: isolatedExec,
-        pack: (npmSpec, options) =>
-            packStarter(npmSpec, {
-                ...options,
-                tmpdir: scratch,
-                exec: (cmd, args, execOptions) =>
-                    cmd === 'npm'
-                        ? isolatedExec(args, execOptions)
-                        : spawnChild(cmd, args, execOptions),
-            }),
+        pack: packWith({ execNpm: isolatedExec, group, tmpdir: scratch }),
     }
 }
 
@@ -200,11 +238,15 @@ async function copyStarterFolder(from, to) {
 // `npm install --package-lock-only` in the site's folder. An abort rejects
 // with `signal.reason`, whatever the child's own error was; npm that ends
 // without a lockfile (`package-lock=false` in the user's npm config) is an
-// error, not a file set without one.
-async function writeLockfile(dir, { log, env, signal, execNpm }) {
+// error, not a file set without one. With `timeout`, npm gets that many
+// milliseconds, and the timeout and npm's failure are errors with a `code`.
+async function writeLockfile(dir, { log, env, signal, execNpm, timeout }) {
     log(`📦 Resolving dependencies for ${LOCKFILE}...`)
+    const run = (runSignal) =>
+        execNpm(LOCKFILE_ARGS, { cwd: dir, stdio: STDIO_PIPED, env, signal: runSignal })
     try {
-        await execNpm(LOCKFILE_ARGS, { cwd: dir, stdio: STDIO_PIPED, env, signal })
+        if (timeout === undefined) await run(signal)
+        else await withTimeout(run, { timeout, signal })
     } catch (err) {
         if (signal?.aborted) throw signal.reason
         throw err
@@ -218,4 +260,53 @@ async function writeLockfile(dir, { log, env, signal, execNpm }) {
                 'configuration, or pass `lockfile: false`.',
         )
     }
+}
+
+// `run(signal)` with a signal that aborts with the caller's, and after `timeout`
+// milliseconds with a `registry_timeout` error; `run` rejects with whichever came
+// first (writeLockfile lets the caller's abort win even when it came second).
+// npm that failed by itself becomes `registry_failed`. The timer and the listener
+// on the caller's signal are gone when this settles (AbortSignal.any would leave
+// its own on a signal that a server may keep for long).
+async function withTimeout(run, { timeout, signal }) {
+    const controller = new AbortController()
+    const forward = () => controller.abort(signal.reason)
+    if (signal?.aborted) forward()
+    signal?.addEventListener('abort', forward, { once: true })
+    const timer = setTimeout(() => {
+        controller.abort(
+            codedError(
+                'registry_timeout',
+                `The npm registry did not answer within ${timeout / 1000} s.`,
+            ),
+        )
+    }, timeout)
+    try {
+        await run(controller.signal)
+    } catch (err) {
+        const stopped = controller.signal.aborted && err === controller.signal.reason
+        throw stopped ? err : registryFailure(err)
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', forward)
+    }
+}
+
+const codedError = (code, message, options) =>
+    Object.assign(new Error(message, options), { code })
+
+// What spawnChild rejects with for the lockfile step, as a `registry_failed`
+// error. An npm that never ran (ENOENT) has neither an exit code nor a signal
+// that killed it, and keeps its own error: the registry is not to blame.
+function registryFailure(err) {
+    const { code, signal: killedBy, stderr } = err ?? {}
+    if (typeof code !== 'number' && !killedBy) return err
+    const reason =
+        npmErrorLines(stderr).slice(0, MAX_REASON_LINES).join(' ') ||
+        (killedBy ? `npm was killed by ${killedBy}.` : `npm exited with code ${code}.`)
+    return codedError(
+        'registry_failed',
+        `npm could not lock the site's dependencies: ${reason.slice(0, MAX_REASON_LENGTH)}`,
+        { cause: err },
+    )
 }
