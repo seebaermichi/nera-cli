@@ -2,9 +2,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import http from 'node:http'
+import { pathToFileURL } from 'node:url'
 import { siteFiles as siteFilesFromApi } from '@nera-static/nera'
 import { siteFiles } from '../src/site-files.js'
 import { createSite } from '../src/scaffold.js'
+import { isolatedNpmEnv, spawnChild } from '../src/npm.js'
 
 const MINIMAL = path.resolve(import.meta.dirname, 'fixtures/starter-minimal')
 const VARIANTS = path.resolve(import.meta.dirname, 'fixtures/starter-variants')
@@ -345,6 +348,223 @@ describe('siteFiles from the @nera-static/nera entry point', () => {
         expect(stderr.mock.calls.map(([chunk]) => chunk).join(''))
             .toContain('📦 Resolving dependencies for package-lock.json...')
         expect(stdout).not.toHaveBeenCalled()
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+})
+
+const SECRET = 'caller-token-that-must-stay-behind'
+
+describe('siteFiles with isolateNpm', () => {
+    let server
+
+    afterEach(async () => {
+        server?.closeAllConnections()
+        await new Promise((resolve) => (server ? server.close(resolve) : resolve()))
+        server = undefined
+    })
+
+    // A registry on localhost that knows no package, and what it was asked.
+    const registry = async () => {
+        const requests = []
+        server = http.createServer((request, response) => {
+            requests.push({ url: request.url, headers: request.headers })
+            response.writeHead(404, { 'content-type': 'application/json' })
+            response.end('{"error":"not found"}')
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        return { url: `http://127.0.0.1:${server.address().port}/`, requests }
+    }
+
+    // siteFiles in a process of its own whose env, home and project .npmrc all
+    // hold a token for that registry. npm gets the real working directory of
+    // the process that starts it, so stubbing process.cwd() proves nothing.
+    // Resolves to the message siteFiles rejects with.
+    const messageWithToken = async (url, options) => {
+        const host = url.replace(/^http:/, '')
+        const home = path.join(sites, 'home')
+        const project = path.join(sites, 'project')
+        for (const dir of [home, project]) {
+            await fs.mkdir(dir)
+            await fs.writeFile(path.join(dir, '.npmrc'), `${host}:_authToken=${SECRET}\n`)
+        }
+        await fs.writeFile(path.join(project, 'package.json'), '{}')
+        const module = pathToFileURL(path.resolve(import.meta.dirname, '../src/site-files.js')).href
+        const code = `
+            import { siteFiles } from ${JSON.stringify(module)}
+            const options = ${JSON.stringify({ ...options, tmpdir: tmp })}
+            await siteFiles('my-site', { ...options, log: () => {} })
+                .then(() => console.log('no error'), (err) => console.log(err.message))`
+        return spawnChild(process.execPath, ['--input-type=module', '-e', code], {
+            cwd: project,
+            env: {
+                PATH: process.env.PATH,
+                HOME: home,
+                NPM_TOKEN: SECRET,
+                npm_config_registry: url,
+                [`npm_config_${host}:_authToken`]: SECRET,
+            },
+        })
+    }
+
+    it.each([
+        ['the lockfile step', {}, '/@nera-static%2fnera'],
+        ['npm pack', { starter: 'missing', lockfile: false }, '/@nera-static%2fstarter-missing'],
+    ])('sends the registry no token of the caller: %s', async (_title, options, asked) => {
+        const { url, requests } = await registry()
+        expect(await messageWithToken(url, { ...options, isolateNpm: true })).toMatch(/404/)
+
+        expect(requests.map((request) => request.url)).toContain(asked)
+        for (const { headers } of requests) {
+            expect(headers.authorization).toBeUndefined()
+            expect(JSON.stringify(headers)).not.toContain(SECRET)
+        }
+        expect(await fs.readdir(tmp)).toEqual([])
+        // npm's cache and logs went to the working folder, not to the home.
+        expect(await fs.readdir(path.join(sites, 'home'))).toEqual(['.npmrc'])
+    }, 60000)
+
+    it('is off by default: npm then uses the caller\'s own configuration', async () => {
+        const { url, requests } = await registry()
+        expect(await messageWithToken(url, { starter: 'missing', lockfile: false })).toMatch(/404/)
+        expect(requests.map(({ headers }) => headers.authorization)).toContain(`Bearer ${SECRET}`)
+    }, 60000)
+
+    it('reads no .npmrc of a workspace root around the working folder', async () => {
+        const { url, requests } = await registry()
+        const inRoot = path.join(sites, 'tmp')
+        await fs.mkdir(inRoot)
+        await fs.writeFile(path.join(sites, 'package.json'), JSON.stringify({ workspaces: ['tmp/*/*'] }))
+        await fs.writeFile(path.join(sites, '.npmrc'), `${url.replace(/^http:/, '')}:_authToken=${SECRET}\n`)
+        const env = { PATH: process.env.PATH, npm_config_registry: url }
+        await expect(quiet('my-site', { isolateNpm: true, env, tmpdir: inRoot })).rejects.toThrow(/404/)
+
+        expect(requests.length).toBeGreaterThan(0)
+        for (const { headers } of requests) expect(headers.authorization).toBeUndefined()
+    }, 60000)
+
+    it('gives every npm call the isolated env and a cwd in the working folder', async () => {
+        const env = { PATH: process.env.PATH, HOME: sites, NPM_TOKEN: SECRET, npm_config_registry: 'http://mirror/' }
+        const calls = []
+        const execNpm = async (args, { cwd, env: npmEnv }) => {
+            calls.push({ command: args[0], cwd, env: npmEnv, entries: await fs.readdir(cwd) })
+            if (args[0] === '--version') return '10.9.2\n'
+            if (args[0] === 'pack') throw new Error('no download in this test')
+            await fs.writeFile(path.join(cwd, 'package-lock.json'), LOCKFILE_TEXT)
+            return ''
+        }
+        const { files } = await quiet('my-site', { execNpm, env, isolateNpm: true })
+        await expect(quiet('my-site', { execNpm, env, isolateNpm: true, starter: 'blank' }))
+            .rejects.toThrow(/Could not download/)
+
+        expect(calls.map((call) => call.command)).toEqual(['--version', 'install', '--version', 'pack'])
+        for (const call of calls) {
+            const workDir = path.join(tmp, path.relative(tmp, call.cwd).split(path.sep)[0])
+            const scratch = path.join(workDir, '.nera-npm')
+            expect(path.dirname(workDir)).toBe(tmp)
+            expect(call.cwd).toBe(call.command === 'install' ? path.join(workDir, 'my-site') : scratch)
+            // npm stops its search for a project .npmrc at a package.json.
+            expect(call.entries).toContain('package.json')
+            expect(call.entries).not.toContain('.npmrc')
+            expect(call.env).toEqual(isolatedNpmEnv(scratch, env))
+        }
+        // Nothing of npm's own folder is in the set.
+        expect(files.map((file) => file.path).filter((file) => file.includes('nera-npm'))).toEqual([])
+        expect(asTree(files)['package-lock.json'].toString()).toBe(LOCKFILE_TEXT)
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+
+    it('unpacks a downloaded starter inside the working folder', async () => {
+        const calls = []
+        const execNpm = async (args) => {
+            calls.push(args)
+            // What `npm pack` leaves: a tarball with the package in `package/`.
+            const tarred = path.join(sites, 'tarred')
+            await fs.cp(MINIMAL, path.join(tarred, 'package'), { recursive: true })
+            await spawnChild('tar', ['-czf', 'starter.tgz', '-C', tarred, 'package'], { cwd: args.at(-1) })
+            return ''
+        }
+        const { files } = await quiet('my-site', { starter: 'minimal', execNpm, isolateNpm: true, lockfile: false })
+        const packDir = path.relative(tmp, calls[0].at(-1)).split(path.sep)
+        expect(packDir[1]).toBe('.nera-npm')
+        expect(asTree(files)['pages/about.md'].equals(await fs.readFile(path.join(MINIMAL, 'pages/about.md')))).toBe(true)
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+})
+
+describe('siteFiles with copyStarter', () => {
+    let starter
+
+    beforeEach(async () => {
+        starter = path.join(sites, 'starter')
+        await fs.cp(MINIMAL, starter, { recursive: true })
+    })
+
+    it('gives the same set as reading the starter in place', async () => {
+        const inPlace = await quiet('my-site', { starter, lockfile: false })
+        const copied = await quiet('my-site', { starter, lockfile: false, copyStarter: true })
+        expect(copied).toEqual(inPlace)
+        expect(await fs.readdir(tmp)).toEqual([])
+    })
+
+    it('reads the starter from the copy only', async () => {
+        const read = vi.spyOn(fs, 'readFile')
+        const copy = vi.spyOn(fs, 'cp')
+        await quiet('my-site', { starter, lockfile: false, copyStarter: true })
+        const root = await fs.realpath(starter)
+        const outside = (calls) =>
+            calls.map(([source]) => String(source))
+                .filter((source) => source.startsWith(root) || source.startsWith(starter))
+        expect(outside(read.mock.calls)).toEqual([])
+        expect(outside(copy.mock.calls)).toEqual([root])
+        expect(read.mock.calls.some(([source]) => String(source).includes('.nera-starter'))).toBe(true)
+    })
+
+    it('leaves out node_modules and symlinks', async () => {
+        const secret = path.join(sites, 'secret.md')
+        await fs.writeFile(secret, '## First steps\n\nsecret\n')
+        await fs.rm(path.join(starter, 'README.md'))
+        await fs.symlink(secret, path.join(starter, 'README.md'))
+        const nested = path.join(starter, 'plugins', 'local', 'node_modules')
+        await fs.mkdir(nested, { recursive: true })
+        await fs.writeFile(path.join(nested, 'index.js'), '')
+        await fs.writeFile(path.join(starter, 'plugins', 'local', 'index.js'), '')
+
+        const { files, firstSteps } = await quiet('my-site', { starter, lockfile: false, copyStarter: true })
+        expect(firstSteps).toBeNull()
+        const paths = files.map((file) => file.path)
+        expect(paths).toContain('plugins/local/index.js')
+        expect(paths.filter((file) => file.includes('node_modules'))).toEqual([])
+        // Without the option the link is followed and node_modules is copied.
+        const inPlace = await quiet('my-site', { starter, lockfile: false })
+        expect(inPlace.firstSteps).toContain('secret')
+        expect(inPlace.files.map((file) => file.path)).toContain('plugins/local/node_modules/index.js')
+    })
+
+    it('takes a starter folder that is itself a link, also inside node_modules', async () => {
+        const link = path.join(sites, 'node_modules', 'starter')
+        await fs.mkdir(path.dirname(link))
+        await fs.symlink(starter, link, 'junction')
+        const { files } = await quiet('my-site', { starter: link, lockfile: false, copyStarter: true })
+        expect(files.map((file) => file.path)).toContain('pages/about.md')
+    })
+
+    it('builds a project named like the folder of its starter', async () => {
+        const { files } = await quiet('starter', { starter, lockfile: false, copyStarter: true })
+        expect(JSON.parse(asTree(files)['package.json'].toString()).name).toBe('starter')
+        expect(files.map((file) => file.path)).toContain('pages/about.md')
+    })
+
+    it('says which folder is missing, and copies no downloaded starter', async () => {
+        await expect(quiet('my-site', { starter: path.join(sites, 'nowhere'), lockfile: false, copyStarter: true }))
+            .rejects.toThrow(/Starter folder ".*nowhere" not found/)
+        const copy = vi.spyOn(fs, 'cp')
+        await quiet('my-site', {
+            starter: 'minimal',
+            fetchStarter: fetching(MINIMAL),
+            lockfile: false,
+            copyStarter: true,
+        })
+        expect(copy.mock.calls.filter(([, to]) => String(to).endsWith('.nera-starter'))).toEqual([])
         expect(await fs.readdir(tmp)).toEqual([])
     })
 })

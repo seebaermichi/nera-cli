@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import fssync from 'node:fs'
 import os from 'node:os'
 import { npmCommand, runNpm, runNpmAsync, spawnChild } from '../src/npm.js'
+import { isolatedNpmEnv } from '../src/npm.js'
 
 describe('npmCommand', () => {
     it('leaves npm and its arguments untouched on posix, without a shell', () => {
@@ -202,4 +203,54 @@ describe('runNpmAsync', () => {
         const out = await runNpmAsync(['--version'], { env: { ...process.env } })
         expect(out.trim()).toMatch(/^\d+\.\d+\.\d+/)
     }, 30000)
+})
+
+describe('isolatedNpmEnv', () => {
+    const nodeDir = path.dirname(process.execPath)
+    const scratch = path.join(path.sep, 'work', 'npm')
+    const own = {
+        npm_config_cache: path.join(scratch, 'npm-cache'),
+        npm_config_userconfig: path.join(scratch, 'user.npmrc'),
+        npm_config_globalconfig: path.join(scratch, 'global.npmrc'),
+        npm_config_update_notifier: 'false',
+        npm_config_loglevel: 'error',
+        npm_config_fetch_retries: '1',
+        npm_config_fetch_retry_mintimeout: '500',
+        npm_config_fetch_retry_maxtimeout: '500',
+    }
+
+    it('takes PATH and the registry from the caller, and nothing else', () => {
+        const env = {
+            PATH: '/shim',
+            HOME: '/home/me',
+            NPM_TOKEN: 'secret',
+            NODE_OPTIONS: '--require=/evil.js',
+            HTTPS_PROXY: 'http://user:secret@proxy',
+            npm_config_registry: 'http://mirror/',
+            'npm_config_//mirror/:_authToken': 'secret',
+            NPM_CONFIG_USERCONFIG: '/home/me/.npmrc',
+            NPM_CONFIG_CACHE: '/home/me/.npm',
+            npm_config__auth: 'secret',
+        }
+        expect(isolatedNpmEnv(scratch, env, 'linux')).toEqual({
+            PATH: `${nodeDir}${path.delimiter}/shim`,
+            npm_config_registry: 'http://mirror/',
+            ...own,
+        })
+    })
+
+    it('knows the upper-case registry variable, and passes none when none is set', () => {
+        expect(isolatedNpmEnv(scratch, { NPM_CONFIG_REGISTRY: 'http://mirror/' }, 'linux')).toEqual({
+            PATH: nodeDir,
+            npm_config_registry: 'http://mirror/',
+            ...own,
+        })
+        expect(isolatedNpmEnv(scratch, { npm_config_registry: '' }, 'linux')).toEqual({ PATH: nodeDir, ...own })
+    })
+
+    it('finds PATH in any case on win32 only', () => {
+        const env = { Path: 'C:\\shim' }
+        expect(isolatedNpmEnv(scratch, env, 'win32').PATH).toBe(`${nodeDir}${path.delimiter}C:\\shim`)
+        expect(isolatedNpmEnv(scratch, env, 'linux').PATH).toBe(nodeDir)
+    })
 })

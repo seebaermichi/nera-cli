@@ -2,16 +2,21 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { walkFiles } from '@nera-static/plugin-utils/files'
-import { runNpmAsync } from './npm.js'
+import { isolatedNpmEnv, runNpmAsync, spawnChild } from './npm.js'
 import {
     assertNpmCanInstall,
     probeNpmVersion,
     validateProjectName,
     writeSite,
 } from './scaffold.js'
-import { fetchStarter as defaultFetchStarter } from './starter.js'
+import { fetchStarter as defaultFetchStarter, packStarter, starterSource } from './starter.js'
 
 const LOCKFILE = 'package-lock.json'
+
+// The folders in the working folder that are not the site. A project name
+// cannot start with a dot, so neither is ever the site's own folder.
+const NPM_SCRATCH = '.nera-npm'
+const STARTER_COPY = '.nera-starter'
 
 // Resolve the dependency tree and write only package-lock.json: nothing is
 // installed, no package script runs, and npm's audit and funding requests are
@@ -56,6 +61,13 @@ const RETRY_SITE_FILES = 'call siteFiles again'
 // console.log), none of them about a folder to work in; `env` reaches every
 // child, and `signal` kills the running one and rejects with `signal.reason`.
 //
+// Two options for a server that builds sites for others, both off by default:
+// - `isolateNpm`: every npm call (the version check, `npm pack`, the lockfile
+//   step) gets only `PATH` and the registry of `env`, reads no npmrc of the
+//   caller, and runs and caches inside the working folder.
+// - `copyStarter`: a local starter is copied into the working folder and read
+//   from there, without its `node_modules` and symlinks.
+//
 // `fetchStarter` and `execNpm` are createSite's injectables; `tmpdir` (default
 // os.tmpdir()) is the folder the working folder is made in. All three are for
 // tests.
@@ -66,6 +78,8 @@ export async function siteFiles(projectName, options = {}) {
         name,
         lang,
         lockfile = true,
+        isolateNpm = false,
+        copyStarter = false,
         log = console.log,
         env = process.env,
         signal,
@@ -84,12 +98,19 @@ export async function siteFiles(projectName, options = {}) {
     }
     validateProjectName(projectName)
     signal?.throwIfAborted()
-    if (lockfile) {
-        assertNpmCanInstall(await probeNpmVersion(execNpm, { env, signal }), RETRY_SITE_FILES)
-    }
 
     const workDir = await fs.mkdtemp(path.join(tmpdir, 'nera-site-files-'))
     try {
+        const npm = isolateNpm
+            ? await isolatedNpm(path.join(workDir, NPM_SCRATCH), { env, execNpm })
+            : { env, execNpm }
+        if (lockfile) {
+            assertNpmCanInstall(
+                await probeNpmVersion(npm.execNpm, { env: npm.env, signal }),
+                RETRY_SITE_FILES,
+            )
+        }
+
         const { dir, firstSteps } = await writeSite(projectName, {
             cwd: workDir,
             install: false,
@@ -98,15 +119,24 @@ export async function siteFiles(projectName, options = {}) {
             name,
             lang,
             log,
-            env,
+            env: npm.env,
             signal,
-            execNpm,
+            execNpm: npm.execNpm,
             // writeSite resolves a local starter against its `cwd`, which
             // here is the working folder.
-            fetchStarter: (spec, fetchOptions) =>
-                fetchStarter(spec, { ...fetchOptions, cwd: process.cwd() }),
+            fetchStarter: async (spec, fetchOptions) => {
+                const fetched = await fetchStarter(spec, {
+                    ...fetchOptions,
+                    cwd: process.cwd(),
+                    ...(npm.pack ? { pack: npm.pack } : {}),
+                })
+                if (!copyStarter || starterSource(spec).kind !== 'local') return fetched
+                const copy = path.join(workDir, STARTER_COPY)
+                await copyStarterFolder(fetched.dir, copy)
+                return { ...fetched, dir: copy }
+            },
         })
-        if (lockfile) await writeLockfile(dir, { log, env, signal, execNpm })
+        if (lockfile) await writeLockfile(dir, { log, signal, ...npm })
 
         const files = []
         for (const file of walkFiles(dir, { dotfiles: true, relative: true })) {
@@ -120,6 +150,51 @@ export async function siteFiles(projectName, options = {}) {
     } finally {
         await fs.rm(workDir, { recursive: true, force: true })
     }
+}
+
+// npm for `isolateNpm`, as `{ env, execNpm, pack }`: the environment that hides
+// the caller, an `execNpm` that always passes it, and fetchStarter's `pack`
+// that downloads and unpacks in `scratch`. Without a `cwd` of its own a call
+// runs in `scratch`, never in process.cwd(), whose .npmrc npm would read; the
+// package.json there makes it npm's project. `--no-workspaces` keeps npm from
+// looking further up for a workspace root around the working folder, whose
+// .npmrc it would read; npm knows that switch on the command line only.
+async function isolatedNpm(scratch, { env, execNpm }) {
+    await fs.mkdir(scratch)
+    await fs.writeFile(path.join(scratch, 'package.json'), '{}\n')
+    const npmEnv = isolatedNpmEnv(scratch, env)
+    const isolatedExec = ([command, ...args], options) =>
+        execNpm([command, '--no-workspaces', ...args], { cwd: scratch, ...options, env: npmEnv })
+    return {
+        env: npmEnv,
+        execNpm: isolatedExec,
+        pack: (npmSpec, options) =>
+            packStarter(npmSpec, {
+                ...options,
+                tmpdir: scratch,
+                exec: (cmd, args, execOptions) =>
+                    cmd === 'npm'
+                        ? isolatedExec(args, execOptions)
+                        : spawnChild(cmd, args, execOptions),
+            }),
+    }
+}
+
+// Copy a local starter without `node_modules` (big, and never part of a site)
+// and without symlinks, which could lead a read out of the copy; sockets and
+// pipes are left out too. The folder itself may be a link (npm link, pnpm), so
+// it is resolved first, and is copied whatever its name.
+async function copyStarterFolder(from, to) {
+    const root = await fs.realpath(from)
+    await fs.cp(root, to, {
+        recursive: true,
+        filter: async (source) => {
+            if (source === root) return true
+            if (path.basename(source) === 'node_modules') return false
+            const stat = await fs.lstat(source)
+            return stat.isDirectory() || stat.isFile()
+        },
+    })
 }
 
 // `npm install --package-lock-only` in the site's folder. An abort rejects

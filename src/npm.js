@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import path from 'node:path'
 
 // Characters cmd.exe cannot carry inside a double-quoted argument: a quote
 // ends it, `%` expands a variable even inside quotes, and a line break or NUL
@@ -122,4 +123,45 @@ export function runNpmAsync(
         command.args,
         command.shell ? { ...options, shell: true } : options,
     )
+}
+
+// The one npm setting an isolated npm takes from its caller: which registry
+// to ask (a mirror, a test server). The first one that is set wins.
+const REGISTRY_KEYS = ['npm_config_registry', 'NPM_CONFIG_REGISTRY']
+
+// The PATH of an env object. Windows ignores the case of the name (`Path`),
+// but a copy of process.env does not.
+function pathOf(env, platform) {
+    if (platform !== 'win32') return env.PATH
+    return env[Object.keys(env).find((key) => key.toUpperCase() === 'PATH')]
+}
+
+// The whole environment of an npm that must see nothing of its caller, for a
+// server that builds sites for others: built from scratch, with only `env`'s
+// PATH and registry in it. npm's cache goes to `scratch`, and so do its user
+// and global npmrc, two files that must not exist there, so npm reads neither
+// ~/.npmrc nor the global one and has no token to send. (On Windows, Node
+// itself adds the variables a process cannot start without.) A project .npmrc
+// is found through npm's `cwd`, which is the caller's to choose.
+// `platform` is injectable for tests.
+export function isolatedNpmEnv(scratch, env = process.env, platform = process.platform) {
+    const registry = REGISTRY_KEYS.map((key) => env[key]).find(Boolean)
+    return {
+        // The running node first, so npm's `#!/usr/bin/env node` finds it.
+        PATH: [path.dirname(process.execPath), pathOf(env, platform)]
+            .filter(Boolean)
+            .join(path.delimiter),
+        ...(registry ? { npm_config_registry: registry } : {}),
+        npm_config_cache: path.join(scratch, 'npm-cache'),
+        // Two names, because npm refuses one file for both.
+        npm_config_userconfig: path.join(scratch, 'user.npmrc'),
+        npm_config_globalconfig: path.join(scratch, 'global.npmrc'),
+        npm_config_update_notifier: 'false',
+        npm_config_loglevel: 'error',
+        // One retry after half a second rides out a blip. npm's default (two,
+        // 10 s to 60 s apart) keeps a caller waiting for minutes.
+        npm_config_fetch_retries: '1',
+        npm_config_fetch_retry_mintimeout: '500',
+        npm_config_fetch_retry_maxtimeout: '500',
+    }
 }
