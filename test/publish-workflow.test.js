@@ -70,6 +70,8 @@ describe('renderWorkflow', () => {
             'npm run build',
             'actions/upload-artifact@v7',
         ])
+        // The full history without blobs, for plugin-sitemap's lastmod_from_git.
+        expect(steps[0].with).toEqual({ 'fetch-depth': 0, filter: 'blob:none' })
         expect(steps[1].with).toEqual({ 'node-version': 24, cache: 'npm' })
         expect(steps[5].with).toEqual({ name: BUILD_ARTIFACT, path: 'public', 'if-no-files-found': 'error' })
     })

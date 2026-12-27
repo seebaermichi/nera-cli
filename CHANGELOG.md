@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] - 2026-12-27
+
+### Changed
+
+-   The deploy workflow `nera publish` writes fetches the whole git history without the old file contents (`actions/checkout` with `fetch-depth: 0` and `filter: blob:none`) instead of the last commit alone. `lastmod_from_git` of `@nera-static/plugin-sitemap` 1.4.0 needs the history: in a clone of one commit it warns and writes no git date. Only commits and folder listings are added, so a site with many images does not clone noticeably slower. A site gets the new workflow with its next `nera publish`, as long as the file still starts with its generated first line; `renderDeployWorkflow` returns it too.
+
 ## [1.39.0] - 2026-12-27
 
 ### Added

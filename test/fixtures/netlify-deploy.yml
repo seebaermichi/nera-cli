@@ -27,7 +27,14 @@ jobs:
         runs-on: ubuntu-latest
 
         steps:
+            # The whole history without the old file contents: commits and
+            # folder listings, which is what @nera-static/plugin-sitemap reads
+            # for lastmod_from_git. A clone of the last commit alone would
+            # date every page the same.
             - uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
+                  filter: blob:none
 
             - name: Use Node.js 24
               uses: actions/setup-node@v7
