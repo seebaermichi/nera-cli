@@ -1,50 +1,86 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { startServer } from '../src/commands/serve.js'
-import { createRebuilder } from '../src/commands/dev.js'
+import {
+    createRebuilder,
+    reloadBrowser,
+    startDevServer,
+} from '../src/commands/dev.js'
 
-// The real wire of `nera dev`'s reload: Vite 8 serving `public/`, a browser-like
-// HMR client connected to it, and the rebuild loop wired the way `runDev` wires
-// it. The build deletes and recreates `public/`, as core's run() does, and the
-// client must then receive `full-reload`. Vite ≥ 6 accepts a socket only with
-// the `vite-hmr` subprotocol and, when an Origin is sent, the server's token;
-// a client that never connects fails on the timeout below, it cannot pass.
+// The real wire of the browser reload: Vite 8 serving `public/`, a browser-like
+// HMR client connected to it, and the server, reload and rebuild loop `runDev`
+// uses. The build deletes and recreates `public/`, as core's run() does.
+// Vite ≥ 6 accepts a socket only with the `vite-hmr` subprotocol and, when an
+// Origin is sent, the server's token.
 
-const writePublic = async (site, body) => {
-    await fs.mkdir(path.join(site, 'public'), { recursive: true })
-    await fs.writeFile(
-        path.join(site, 'public', 'index.html'),
-        `<!doctype html><title>t</title><p>${body}</p>`,
-    )
-}
+// Many times the 100 ms at which Vite's file watcher polls: enough for it to
+// have seen the folder before a build, to report a half-written `public/`, and
+// for a late reload to arrive. The `nera serve` test below is the proof: it
+// gets the watcher's reload after the same wait.
+const SETTLE = 1000
 
-// Resolves with the first message of `type` (and, when given, `path`) the
-// socket receives, rejects after `ms` or on a socket error.
-const nextMessage = (socket, type, path, ms = 5000) =>
-    new Promise((resolve, reject) => {
-        const timer = setTimeout(
-            () => reject(new Error(`no "${type}" message within ${ms} ms`)),
-            ms,
+// Above the settling times plus the 5 s of `waitForMessage`, so that its
+// message, not vitest's timeout, names a failure.
+const TIMEOUT = 15_000
+
+const PAGE = 'index.html'
+const STYLE = 'css/main.css'
+const SCRIPT = 'js/main.js'
+
+describe('browser reload over the real Vite server', () => {
+    let site, server, socket, messages
+
+    const writePublic = async (file, content) => {
+        const target = path.join(site, 'public', file)
+        await fs.mkdir(path.dirname(target), { recursive: true })
+        await fs.writeFile(target, content)
+    }
+    const writePage = (body) =>
+        writePublic(PAGE, `<!doctype html><title>t</title><p>${body}</p>`)
+    const writeStyle = (name) => writePublic(STYLE, `.${name} { color: red }`)
+    const writeScript = (name) =>
+        writePublic(SCRIPT, `console.log('${name}')`)
+
+    const deletePublic = () =>
+        fs.rm(path.join(site, 'public'), { recursive: true })
+
+    const start = async (startFn) => {
+        // Port 0: the OS picks a free port, never the 3000 a real `nera dev` may hold.
+        server = await startFn(0, false, { root: path.join(site, 'public') })
+        const { port } = server.httpServer.address()
+
+        messages = []
+        socket = new WebSocket(
+            `ws://localhost:${port}/?token=${server.config.webSocketToken}`,
+            'vite-hmr',
         )
-        const onMessage = (event) => {
-            const message = JSON.parse(event.data)
-            if (message.type !== type) return
-            if (path !== undefined && message.path !== path) return
-            clearTimeout(timer)
-            socket.removeEventListener('message', onMessage)
-            resolve(message)
-        }
-        socket.addEventListener('message', onMessage)
-        socket.addEventListener('error', () => {
-            clearTimeout(timer)
-            reject(new Error('WebSocket error'))
-        })
-    })
+        socket.addEventListener('message', (event) =>
+            messages.push(JSON.parse(event.data)),
+        )
+        await waitForMessage('connected')
+        await sleep(SETTLE)
+    }
 
-describe('nera dev reload over the real Vite server', () => {
-    let site, server, socket
+    const received = (type) => messages.filter((m) => m.type === type)
+
+    const waitForMessage = (type) =>
+        vi.waitFor(
+            () => expect(received(type), `"${type}" messages`).not.toEqual([]),
+            { timeout: 5000 },
+        )
+
+    // What a browser gets for `file`, linked from a page.
+    const get = async (file, accept = '*/*') => {
+        const { port } = server.httpServer.address()
+        const response = await fetch(`http://localhost:${port}/${file}`, {
+            headers: { accept },
+        })
+        return response.text()
+    }
+    const getStyle = () => get(STYLE, 'text/css,*/*;q=0.1')
 
     beforeEach(async () => {
         site = await fs.realpath(
@@ -54,10 +90,13 @@ describe('nera dev reload over the real Vite server', () => {
         // (`.vite/deps_temp_*`) inside its root, public/, and the rebuild's
         // delete races it (ENOTEMPTY).
         await fs.writeFile(path.join(site, 'package.json'), '{}')
-        await writePublic(site, 'before')
+        await writePage('before')
+        await writeStyle('before')
+        await writeScript('before')
     })
 
     afterEach(async () => {
+        vi.restoreAllMocks()
         socket?.close()
         await server?.close()
         socket = undefined
@@ -65,32 +104,79 @@ describe('nera dev reload over the real Vite server', () => {
         await fs.rm(site, { recursive: true, force: true })
     })
 
-    it('delivers full-reload to a connected client after public/ is rebuilt', async () => {
-        // Port 0: the OS picks a free port, never the 3000 a real `nera dev` may hold.
-        server = await startServer(0, false, { root: path.join(site, 'public') })
-        const { port } = server.httpServer.address()
+    it('nera dev: no reload while public/ is rewritten, exactly one after the build', async () => {
+        await start(startDevServer)
 
-        socket = new WebSocket(
-            `ws://localhost:${port}/?token=${server.config.webSocketToken}`,
-            'vite-hmr',
-        )
-        await nextMessage(socket, 'connected')
+        let duringBuild
+        const rebuild = createRebuilder({
+            build: async () => {
+                await deletePublic()
+                await sleep(SETTLE)
+                await writePage('after')
+                await sleep(SETTLE)
+                await writeStyle('after')
+                duringBuild = received('full-reload')
+            },
+            onBuilt: () => reloadBrowser(server),
+        })
+        await rebuild()
+        await waitForMessage('full-reload')
+        await sleep(SETTLE)
+
+        expect(duringBuild).toEqual([])
+        expect(received('full-reload')).toEqual([
+            { type: 'full-reload', path: '*' },
+        ])
+        expect(await get('')).toContain('<p>after</p>')
+    }, TIMEOUT)
+
+    it('nera dev: linked CSS and JS are new once the reload arrives', async () => {
+        await start(startDevServer)
+        expect(await getStyle()).toContain('.before')
+        expect(await get(SCRIPT)).toContain('before')
 
         const rebuild = createRebuilder({
             build: async () => {
-                await fs.rm(path.join(site, 'public'), { recursive: true })
-                await writePublic(site, 'after')
+                await deletePublic()
+                await writePage('after')
+                await writeStyle('after')
+                await writeScript('after')
             },
-            onBuilt: () => server.ws.send({ type: 'full-reload', path: '*' }),
+            onBuilt: () => reloadBrowser(server),
         })
-        // Vite's own polling watcher may also send `full-reload` (with the
-        // changed file's path) when `public/` is recreated, but not reliably;
-        // wait for the `path: '*'` one that `onBuilt` sends.
-        const reload = nextMessage(socket, 'full-reload', '*')
         await rebuild()
+        await waitForMessage('full-reload')
 
-        expect(await reload).toMatchObject({ type: 'full-reload', path: '*' })
-        const page = await fetch(`http://localhost:${port}/`)
-        expect(await page.text()).toContain('<p>after</p>')
-    }, 15_000) // above two 5 s waits of nextMessage: our message, not vitest's, names the failure
+        expect(await getStyle()).toContain('.after')
+        expect(await get(SCRIPT)).toContain('after')
+    }, TIMEOUT)
+
+    it('nera dev: no reload after a build that fails half-way', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        await start(startDevServer)
+
+        const rebuild = createRebuilder({
+            build: async () => {
+                await deletePublic()
+                await writePage('after')
+                throw new Error('bad frontmatter')
+            },
+            onBuilt: () => reloadBrowser(server),
+        })
+        await rebuild()
+        await sleep(SETTLE)
+
+        expect(error).toHaveBeenCalledWith('❌ Build error:', 'bad frontmatter')
+        expect(received('full-reload')).toEqual([])
+    }, TIMEOUT)
+
+    // `nera serve` has no rebuild loop: Vite's own watcher is what notices a
+    // separate `nera build`.
+    it('nera serve: still reloads when a served page changes', async () => {
+        await start(startServer)
+
+        await writePage('after')
+
+        await waitForMessage('full-reload')
+    }, TIMEOUT)
 })

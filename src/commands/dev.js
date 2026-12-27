@@ -17,7 +17,7 @@ export async function runDev(args = []) {
     const port = parsePort(args)
 
     await run()
-    const server = await startServer(port)
+    const server = await startDevServer(port)
     server.printUrls()
 
     const { default: chokidar } = await import('chokidar')
@@ -38,10 +38,8 @@ export async function runDev(args = []) {
                 }
             }
         },
-        // run() deletes and rewrites public/, Vite's root. Its watcher does
-        // not reliably notice a vanished and recreated root, so the browser
-        // is told to reload explicitly.
-        onBuilt: () => server.ws.send({ type: 'full-reload', path: '*' }),
+        // The only reload the browser gets: Vite's own watcher is off.
+        onBuilt: () => reloadBrowser(server),
     })
 
     watcher.on('all', async (event, filePath) => {
@@ -54,12 +52,31 @@ export async function runDev(args = []) {
     return server
 }
 
+// The server of `nera dev`: `startServer` without Vite's file watcher. run()
+// deletes and rewrites public/, Vite's root, and the watcher sends reloads in
+// the middle of that. A tab that follows one can land on the empty 404 of a
+// page not written yet, which has no Vite client and so misses every later
+// reload.
+export const startDevServer = (port, open, options) =>
+    startServer(port, open, { ...options, watch: false })
+
+// Reload every open tab, with the new files: Vite keeps each CSS and JS file it
+// has served in its module graph, and without its watcher nothing else clears
+// that, so the reloaded page would get the old ones.
+export function reloadBrowser(server) {
+    for (const { moduleGraph } of Object.values(server.environments)) {
+        moduleGraph.invalidateAll()
+    }
+    server.ws.send({ type: 'full-reload', path: '*' })
+}
+
 // The rebuild loop of `nera dev`. Rebuilds are serialised: changes that land
 // mid-build coalesce into one re-run. `afterBuild` runs after every build,
 // failed ones included; `onBuilt` (the browser reload) only after a build
-// that resolved, never before or in parallel with it. A failed build leaves
-// the browser alone — the terminal shows the error, the next good build
-// reloads.
+// that resolved, never before or in parallel with it, and not when a re-run
+// follows at once: that one deletes public/ while the tab is loading. A failed
+// build leaves the browser alone — the terminal shows the error, the next good
+// build reloads.
 export function createRebuilder({
     build,
     afterBuild = () => {},
@@ -82,7 +99,7 @@ export function createRebuilder({
         }
         building = false
         afterBuild()
-        if (built) onBuilt()
+        if (built && !queued) onBuilt()
         if (queued) {
             queued = false
             await rebuild()

@@ -210,7 +210,7 @@ describe('createRebuilder', () => {
         error.mockRestore()
     })
 
-    it('coalesces changes during a build into one re-run and one more reload', async () => {
+    it('coalesces changes during a build into one re-run and reloads only after it', async () => {
         const gates = [deferred(), deferred()]
         let calls = 0
         const build = vi.fn(() => gates[calls++].promise)
@@ -225,12 +225,13 @@ describe('createRebuilder', () => {
 
         gates[0].resolve()
         await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2))
-        expect(onBuilt).toHaveBeenCalledTimes(1)
+        // The re-run is about to delete public/: a reload now could hit a 404.
+        expect(onBuilt).not.toHaveBeenCalled()
 
         gates[1].resolve()
         await first
         expect(build).toHaveBeenCalledTimes(2)
-        expect(onBuilt).toHaveBeenCalledTimes(2)
+        expect(onBuilt).toHaveBeenCalledTimes(1)
     })
 
     it('runs afterBuild after every build, failed ones included', async () => {

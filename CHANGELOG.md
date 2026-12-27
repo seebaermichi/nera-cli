@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.38.2] - 2026-12-27
+
+### Fixed
+
+-   `nera dev` no longer leaves the browser tab on an empty 404 page after a rebuild. The tab was told to reload while `public/` was still being written; now it reloads once, after the build, and gets the new CSS and JS with the page. `nera serve` is unchanged.
+
 ## [1.38.1] - 2026-12-27
 
 ### Fixed
