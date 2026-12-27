@@ -56,6 +56,8 @@ describe('validateStarterSpec', () => {
             '../starters/x',
             '.',
             '/abs/path/to/starter',
+            './node_modules/@nera-static/starter-blog',
+            '/srv/app/node_modules/@nera-static/starter-blog',
         ]) {
             expect(validateStarterSpec(spec)).toBe(spec)
         }
@@ -98,6 +100,7 @@ describe('starterSource', () => {
         ['github:o/r#v2', { kind: 'npm', spec: 'github:o/r#v2' }],
         ['./x', { kind: 'local', path: './x' }],
         ['/abs/x', { kind: 'local', path: '/abs/x' }],
+        ['/abs/node_modules/@acme/x', { kind: 'local', path: '/abs/node_modules/@acme/x' }],
     ])('%s', (spec, expected) => {
         expect(starterSource(spec)).toEqual(expected)
     })

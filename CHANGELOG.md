@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.38.1] - 2026-12-27
+
+### Fixed
+
+-   A local starter path may contain `@`, so `siteFiles`, `createSite` and `nera new --starter` take a starter installed from npm by its folder (`./node_modules/@nera-static/starter-blog`). Before, they refused it as an invalid starter.
+
 ## [1.38.0] - 2026-12-27
 
 ### Added

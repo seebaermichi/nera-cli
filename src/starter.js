@@ -25,8 +25,9 @@ const GITHUB_URL = new RegExp(
 const GITHUB_SHORT = new RegExp(
     `^github:(${GH_OWNER})/(${GH_REPO})(?:\\.git)?(?:#(${GH_REF}))?$`,
 )
-// LOCAL_THEME in scaffold.js, plus absolute paths.
-const LOCAL_STARTER = /^(?:\.{1,2}(?:\/[A-Za-z0-9._-]+)*|(?:\/[A-Za-z0-9._-]+)+)\/?$/
+// LOCAL_THEME in scaffold.js, plus absolute paths and `@`: an installed starter
+// lies in `node_modules/@nera-static/`. A local path never reaches npm.
+const LOCAL_STARTER = /^(?:\.{1,2}(?:\/[A-Za-z0-9._@-]+)*|(?:\/[A-Za-z0-9._@-]+)+)\/?$/
 
 const isLocal = (spec) => LOCAL_STARTER.test(spec)
 

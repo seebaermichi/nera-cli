@@ -549,6 +549,15 @@ describe('siteFiles with copyStarter', () => {
         expect(files.map((file) => file.path)).toContain('pages/about.md')
     })
 
+    it('takes a starter installed from npm, under node_modules/@scope', async () => {
+        const installed = path.join(sites, 'node_modules', '@nera-static', 'starter-minimal')
+        await fs.cp(MINIMAL, installed, { recursive: true })
+        const expected = await quiet('my-site', { starter, lockfile: false })
+        for (const copyStarter of [true, false]) {
+            expect(await quiet('my-site', { starter: installed, lockfile: false, copyStarter })).toEqual(expected)
+        }
+    })
+
     it('builds a project named like the folder of its starter', async () => {
         const { files } = await quiet('starter', { starter, lockfile: false, copyStarter: true })
         expect(JSON.parse(asTree(files)['package.json'].toString()).name).toBe('starter')
