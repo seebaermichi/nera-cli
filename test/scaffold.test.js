@@ -31,7 +31,7 @@ const OWN_RANGE = `^${JSON.parse(fssync.readFileSync(path.resolve(import.meta.di
 // under js-beautify only: it must never replace the site's other copies.
 const JS_BEAUTIFY_OVERRIDES = {
     'js-beautify': {
-        glob: '^14.0.2',
+        glob: '^15.0.14',
         editorconfig: { minimatch: '^11.0.1' },
     },
 }

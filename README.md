@@ -49,7 +49,7 @@ and its scripts call the CLI:
   },
   "dependencies": { "@nera-static/nera": "^1.16.0" },
   "overrides": {
-    "js-beautify": { "glob": "^14.0.2", "editorconfig": { "minimatch": "^11.0.1" } }
+    "js-beautify": { "glob": "^15.0.14", "editorconfig": { "minimatch": "^11.0.1" } }
   }
 }
 ```
